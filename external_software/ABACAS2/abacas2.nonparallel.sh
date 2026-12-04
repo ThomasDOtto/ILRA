@@ -172,74 +172,29 @@ bam.correctLineLength.sh Genome.abacas.fasta &> /dev/null
 echo -e "\nDONE\n"
 
 
-### Blasting:
+### Blasting (modern BLAST+ megablast for ACT comparison files):
 if [ "$ABA_DO_BLAST" -eq 1 ]; then
-	echo -e "\nExecuting MegaBLAST...\n"
-	# Preparation:
-	ref=$reference; pre=Res; tmp=$$; ln -sf $ref REF.$tmp
-	mkdir -p Reference; cd Reference; SeparateSequences.pl ../REF.$tmp; cd ..; mkdir -p comp
-	# Execution:
+	echo -e "\nExecuting BLAST+ megablast for ACT comparison files...\n"
+	ref=$reference; pre=Res; tmp=$$; ln -sf "$ref" "REF.$tmp"
+	mkdir -p Reference; cd Reference || exit 1; SeparateSequences.pl "../REF.$tmp"; cd ..; mkdir -p comp
 	if [[ $ABA_LOW_MEM == "no" ]] ; then
-		echo -e "\nProcessing formatdb simultaneously in blocks of at most $cores elements, please use less cores to reduce the number if running into memory issues...\n"
-		parallel --verbose --joblog formatdb_parallel_log_out_2.txt -j $cores formatdb -p F -i Reference/{} ::: $(echo ${arr[@]} | sed 's,.coords,,g') &> formatdb_parallel_log_out.txt
-		awk -F"\t" 'NR==1; NR > 1{OFS="\t"; $3=strftime("%Y-%m-%d %H:%M:%S", $3); print $0}' formatdb_parallel_log_out_2.txt > tmp && mv tmp formatdb_parallel_log_out_2.txt
-		# Manual parallelization if GNU's parallel is not available... 
-		#count1=1; block=0
-		#while [ $count1 -le $length_arr ]; do
-		#	count2=1 
-		#	(
-		#	while [ $count2 -le $cores ] && [ $count1 -le $length_arr ]; do
-		#		element=${arr[$count1 - 1]}; element=${element%.*}
-		#		formatdb -p F -i Reference/$element &
-		#		echo "sequence=$element"
-		#		(( count1++ ))
-		#		(( count2++ ))
-		#		echo "count1=$count1"; echo "count2=$count2"
-		#	done
-		#	(( block++ ))
-		#	echo "block=$block"; echo -e "\n"
-		#	) 2>&1 | cat -u >> formatdb_parallel_log_out.txt
-		#	eval $(grep "count1=" formatdb_parallel_log_out.txt | tail -1)
-		#	eval $(grep "block=" formatdb_parallel_log_out.txt | tail -1)
-		#done
+		echo -e "\nBuilding BLAST+ indexes across $cores threads...\n"
+		parallel --verbose --joblog makeblastdb_parallel_log_out_2.txt -j "$cores" \
+			makeblastdb -dbtype nucl -in Reference/{} ::: $(echo "${arr[@]}" | sed 's,.coords,,g') &> makeblastdb_parallel_log_out.txt
+		awk -F"\t" 'NR==1; NR > 1{OFS="\t"; $3=strftime("%Y-%m-%d %H:%M:%S", $3); print $0}' makeblastdb_parallel_log_out_2.txt > tmp && mv tmp makeblastdb_parallel_log_out_2.txt
 
-		echo -e "\nProcessing MegaBLAST simultaneously in blocks of at most $ABA_SPLIT_PARTS elements, please use and export the variable 'ABA_SPLIT_PARTS' to reduce the number if running into memory issues...\n"
-		parallel --verbose --joblog megablast_parallel_log_out_2.txt -j $ABA_SPLIT_PARTS megablast -F T -m 8 -e 1e-20 -d Reference/{} -i $pre.{}.fna -a $((cores_split*2)) -o comp/comp.{}.blast ::: $(echo ${arr[@]} | sed 's,.coords,,g') &> megablast_parallel_log_out.txt
+		b_threads=$(( cores_split * 2 ))
+		[ "$b_threads" -lt 1 ] && b_threads=1
+		echo -e "\nRunning BLAST+ megablast in blocks of at most $ABA_SPLIT_PARTS elements...\n"
+		parallel --verbose --joblog megablast_parallel_log_out_2.txt -j "$ABA_SPLIT_PARTS" \
+			blastn -task megablast -reward 1 -penalty -3 -window_size 0 -dust yes -evalue 1e-20 -outfmt 6 \
+			-db Reference/{} -query "$pre.{}.fna" -num_threads "$b_threads" -out "comp/comp.{}.blast" ::: $(echo "${arr[@]}" | sed 's,.coords,,g') &> megablast_parallel_log_out.txt
 		awk -F"\t" 'NR==1; NR > 1{OFS="\t"; $3=strftime("%Y-%m-%d %H:%M:%S", $3); print $0}' megablast_parallel_log_out_2.txt > tmp && mv tmp megablast_parallel_log_out_2.txt
-		# Control if failed due to any reason (likely too much RAM...)
-		if [ "$(awk '{ print $9 }' abacas2.doTilingGraph.pl_parallel_log_out_2.txt | grep -c "9")" -gt 0 ]; then
-			rm -rf megablast_parallel_log_out.txt megablast_parallel_log_out_2.txt comp/
-			parallel --verbose --joblog megablast_parallel_log_out_2.txt -j 2 megablast -F T -m 8 -e 1e-20 -d Reference/{} -i $pre.{}.fna -a $((cores_split*2)) -o comp/comp.{}.blast ::: $(echo ${arr[@]} | sed 's,.coords,,g') &> megablast_parallel_log_out.txt
-			awk -F"\t" 'NR==1; NR > 1{OFS="\t"; $3=strftime("%Y-%m-%d %H:%M:%S", $3); print $0}' megablast_parallel_log_out_2.txt > tmp && mv tmp megablast_parallel_log_out_2.txt
-		fi
-		# Manual parallelization if GNU's parallel is not available... 
-		#count1=1; block=0
-		#while [ $count1 -le $length_arr ]; do
-		#	count2=1
-		#	(
-		#	while [ $count2 -le $ABA_SPLIT_PARTS ] && [ $count1 -le $length_arr ]; do
-		#		element=${arr[$count1 - 1]}; element=${element%.*}
-		#		megablast -F T -m 8 -e 1e-20 -d Reference/$element -i $pre.$element.fna -a $cores_split -o comp/comp.$element.blast &
-		#		echo "sequence=$element"
-		#		(( count1++ ))
-		#		(( count2++ ))
-		#		echo "count1=$count1"; echo "count2=$count2"
-		#	done
-		#	(( block++ ))
-		#	echo "block=$block"; echo -e "\n"
-		#	) 2>&1 | cat -u >> megablast_parallel_log_out.txt
-		#	eval $(grep "count1=" megablast_parallel_log_out.txt | tail -1)
-		#	eval $(grep "block=" megablast_parallel_log_out.txt | tail -1)
-		#done
 	elif [[ $ABA_LOW_MEM == "yes" ]] ; then
-		for nameRes in "${arr[@]}" ; do
-			# let count++;
-			# if [ $count -gt 200 ] ; then
-			#	echo "too many contigs to bsub!\n";
-			#	exit
-			# fi
-			formatdb -p F -i Reference/$nameRes
-			megablast -F T -m 8 -e 1e-20 -d Reference/$nameRes -i $pre.$nameRes.fna -a $cores -o comp/comp.$nameRes.blast
+		for nameRes in $(echo "${arr[@]}" | sed 's,.coords,,g') ; do
+			makeblastdb -dbtype nucl -in "Reference/$nameRes" >/dev/null 2>&1
+			blastn -task megablast -reward 1 -penalty -3 -window_size 0 -dust yes -evalue 1e-20 -outfmt 6 \
+				-db "Reference/$nameRes" -query "$pre.$nameRes.fna" -num_threads "$cores" -out "comp/comp.$nameRes.blast"
 		done
 	fi
 fi

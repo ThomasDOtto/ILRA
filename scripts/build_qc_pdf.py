@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""Compile ILRA v2.0 unified multi-page QC PDF and optional AI commentary slides.
+
+Modeled on reanalyzerGSE/scripts/qc_pdf_ai.py:
+  1. Builds <outdir>/QC_and_others/<name>_ILRA_QC_summary.pdf combining rendered summary
+     table cards, embedded PNG plots, and existing PDF figures (BUSCO, Step 1 contig distributions,
+     long-read distributions, SyRI/plotsr synteny, Gantt chart).
+  2. When LLM_ENDPOINT is configured and --ai-pdf yes is passed, queries the OpenAI-compatible
+     endpoint via llm_common.py (redacting secrets) and interleaves landscape A4 AI commentary
+     cards into <outdir>/QC_and_others/<name>_ILRA_QC_commented.pdf.
+"""
+
+import argparse
+import csv
+import glob
+import io
+import os
+import re
+import sys
+import textwrap
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import llm_common
+
+SYS_PROMPT = "\n".join(
+    [
+        "You are an expert genome assembly bioinformatician evaluating ILRA v2.0 quality control tables.",
+        "Summarise the table metrics in 2-4 concise, factual bullet points.",
+        "Highlight contiguity gains, overlap merges, polishing corrections, telomere completeness, or anomalies.",
+        "Never invent numbers not present in the provided table. Respond in English.",
+    ]
+)
+
+TABLE_SECTIONS = [
+    ("03_assembly_step_progression.tsv", "Step-by-Step Assembly Progression", "Evaluate contig count reduction, N50 improvement, total assembly size stability, and gap statistics across ILRA steps."),
+    ("01_illumina_reads_qc.tsv", "Illumina Short-Read QC", "Evaluate paired-end Illumina read counts, Q30 percentage, GC content, and estimated genome sequencing depth."),
+    ("02_long_reads_qc.tsv", "Long-Read Input QC", "Evaluate long-read count, read N50, median length, and sequencing coverage depth."),
+    ("04_overlap_merging_audit.tsv", "Step 2b Overlap Merging Audit", "Evaluate candidate terminal overlaps vs. pairs passing Illumina depth validation and merged contigs."),
+    ("05_polishing_iterations.tsv", "Step 4 Iterative Short-Read Polishing", "Evaluate SNP, insertion, and deletion corrections across polishing iterations and convergence."),
+    ("07_exclusion_and_decontamination.tsv", "Contig Exclusions & Decontamination", "Evaluate contigs excluded for short size, containment, lack of coverage, or taxonomic/FCS contamination."),
+    ("09_busco_comparison.tsv", "BUSCO Completeness (Pre- vs. Post-ILRA)", "Compare complete, fragmented, duplicated, and missing BUSCO orthologs before and after ILRA."),
+    ("08_quast_comparison.tsv", "QUAST Evaluation (Pre- vs. Post-ILRA)", "Compare genome fraction, duplication ratio, NGA50, mismatches, indels, and misassemblies."),
+    ("06_telomeres_and_organelles.tsv", "Telomere & Organelle Completeness", "Assess telomere-to-telomere (T2T) chromosomes, single-telomere scaffolds, and circularized organelles."),
+]
+
+
+def clean_md_for_pdf(text):
+    text = re.sub(r"\*{1,3}(.*?)\*{1,3}", r"\1", text or "")
+    text = re.sub(r"`([^`]+)`", r"\1", text)
+    text = re.sub(r":(?:span|sample)\[([^\]]*)\]\s*(?:\{[^}]*\}|\([^)]*\))?", r"\1", text)
+    text = re.sub(r"[^\x00-\x7F\u00A0-\u024F\u2022]", "", text)
+    return text.strip()
+
+
+def read_tsv(path, max_rows=28):
+    if not os.path.isfile(path):
+        return [], []
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        rows = [r for r in csv.reader(fh, delimiter="\t") if any(c.strip() for c in r)]
+    if not rows:
+        return [], []
+    return rows[0], rows[1 : max_rows + 1]
+
+
+def ask_ai_slide(endpoint, model, api_key, ctx_win, prompt, raw_tsv):
+    capped = llm_common.cap_text(raw_tsv, ctx_win)
+    msgs = [
+        {"role": "system", "content": SYS_PROMPT},
+        {"role": "user", "content": f"Task: {prompt}\n\nTable:\n{capped}"},
+    ]
+    try:
+        ans, usage = llm_common.chat_completion(endpoint, model, api_key, msgs, timeout=180)
+        secrets = [endpoint, api_key]
+        ans = llm_common.redact(ans or "", secrets)
+        return ans, usage
+    except Exception as exc:
+        print(f"[ILRA QC PDF AI] Warning: {exc}", flush=True)
+        return "", {}
+
+
+def render_matplotlib_pages(outdir, name, do_ai):
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        from matplotlib.backends.backend_pdf import PdfPages
+    except ImportError:
+        return None, None
+
+    tables_dir = os.path.join(outdir, "QC_and_others", "tables")
+    endpoint = os.environ.get("LLM_ENDPOINT", "").strip()
+    model = os.environ.get("LLM_MODEL", "").strip()
+    api_key = os.environ.get("LLM_API_KEY", "dummy")
+    ctx_win = int(os.environ.get("LLM_CONTEXT_WINDOW") or "128000")
+    use_ai = bool(do_ai and endpoint and model)
+
+    base_buf = io.BytesIO()
+    ai_buf = io.BytesIO() if use_ai else None
+
+    def add_table_slide(pdf_objs, title, headers, rows):
+        fig, ax = plt.subplots(figsize=(11.69, 8.27))
+        ax.axis("off")
+        ax.text(0.03, 0.94, f"ILRA v2.0 QC — {title} ({name})", fontsize=14, fontweight="bold", color="#1c3d5a", va="top", transform=ax.transAxes)
+        disp_rows = [[c[:38] + ("..." if len(c) > 38 else "") for c in (r + ["-"] * len(headers))[: len(headers)]] for r in rows[:22]]
+        disp_hdr = [h[:28] for h in headers]
+        tbl = ax.table(cellText=disp_rows, colLabels=disp_hdr, loc="upper center", bbox=[0.03, 0.06, 0.94, 0.83])
+        tbl.auto_set_font_size(False)
+        tbl.set_fontsize(8)
+        for (r_i, _), cell in tbl.get_celld().items():
+            cell.set_edgecolor("#cbd5e1")
+            if r_i == 0:
+                cell.set_facecolor("#eef2f7")
+                cell.set_text_props(weight="bold", color="#1e3a5f")
+            elif r_i % 2 == 0:
+                cell.set_facecolor("#f9fbfd")
+        for p in pdf_objs:
+            p.savefig(fig)
+        plt.close(fig)
+
+    def add_ai_card(pdf_obj, title, ai_text, model_id, tsv_name):
+        fig, ax = plt.subplots(figsize=(11.69, 8.27))
+        ax.axis("off")
+        rect = plt.Rectangle((0.04, 0.06), 0.92, 0.88, transform=ax.transAxes, facecolor="#f8fafc", edgecolor="#2563eb", linewidth=2)
+        ax.add_patch(rect)
+        ax.text(0.07, 0.89, f"AI Commentary: {title}", transform=ax.transAxes, fontsize=15, fontweight="bold", color="#1d4ed8", va="top")
+        wrapped = []
+        for ln in clean_md_for_pdf(ai_text).splitlines():
+            s = ln.strip()
+            if not s:
+                wrapped.append("")
+                continue
+            wrapped.extend(textwrap.wrap(s, width=96))
+        ax.text(0.07, 0.80, "\n".join(wrapped[:24]), transform=ax.transAxes, fontsize=11, color="#1f2937", va="top", linespacing=1.45)
+        ax.text(0.07, 0.09, f"Generated by LLM ({model_id}) from {tsv_name} — verify against quantitative tables.", transform=ax.transAxes, fontsize=8.5, color="#64748b")
+        pdf_obj.savefig(fig)
+        plt.close(fig)
+
+    def add_png_slide(pdf_objs, png_path, caption):
+        try:
+            img = plt.imread(png_path)
+        except Exception:
+            return
+        fig, ax = plt.subplots(figsize=(11.69, 8.27))
+        ax.imshow(img)
+        ax.axis("off")
+        ax.set_title(caption, fontsize=13, fontweight="bold", color="#1c3d5a", pad=10)
+        for p in pdf_objs:
+            p.savefig(fig)
+        plt.close(fig)
+
+    pdf_base = PdfPages(base_buf)
+    pdf_ai = PdfPages(ai_buf) if use_ai else None
+    targets = [pdf_base] + ([pdf_ai] if pdf_ai else [])
+
+    for fname, sec_title, ai_prompt in TABLE_SECTIONS:
+        tpath = os.path.join(tables_dir, fname)
+        hdr, rws = read_tsv(tpath)
+        if not hdr or not rws:
+            continue
+        add_table_slide(targets, sec_title, hdr, rws)
+        if pdf_ai is not None:
+            raw_txt = open(tpath, "r", encoding="utf-8", errors="replace").read()
+            ai_txt, _ = ask_ai_slide(endpoint, model, api_key, ctx_win, ai_prompt, raw_txt)
+            if ai_txt:
+                add_ai_card(pdf_ai, sec_title, ai_txt, model, fname)
+
+    png_candidates = [
+        (os.path.join(outdir, "QC_and_others", "plots", "long_reads_qc_distributions.png"), "Long-Read Length Distribution"),
+        (os.path.join(outdir, "QC_and_others", "plots", "pipeline_gantt_chart.png"), "Pipeline Step Execution Timeline"),
+    ]
+    for bp in sorted(glob.glob(os.path.join(outdir, "7.Stats", "busco_results", "*", "busco_figure.png"))):
+        png_candidates.append((bp, f"BUSCO Summary ({os.path.basename(os.path.dirname(bp))})"))
+    for sn in sorted(glob.glob(os.path.join(outdir, "7.Stats", "blobdir_results", "*snail*.png"))):
+        png_candidates.append((sn, f"BlobToolKit Snail Plot ({os.path.basename(sn)})"))
+    for ng in sorted(glob.glob(os.path.join(outdir, "7.Stats", "NGenomeSyn", "*.png")))[:6]:
+        png_candidates.append((ng, f"NGenomeSyn Synteny ({os.path.basename(ng)})"))
+
+    for png_p, cap in png_candidates:
+        if os.path.isfile(png_p):
+            add_png_slide(targets, png_p, cap)
+
+    pdf_base.close()
+    if pdf_ai is not None:
+        pdf_ai.close()
+    return base_buf.getvalue(), (ai_buf.getvalue() if ai_buf is not None else None)
+
+
+def append_existing_pdfs(lead_bytes, extra_pdf_paths, out_pdf_path):
+    valid_extras = [p for p in extra_pdf_paths if os.path.isfile(p) and os.path.getsize(p) > 0]
+    try:
+        from pypdf import PdfReader, PdfWriter
+        writer = PdfWriter()
+        if lead_bytes:
+            for page in PdfReader(io.BytesIO(lead_bytes)).pages:
+                writer.add_page(page)
+        for p in valid_extras:
+            try:
+                for page in PdfReader(p).pages:
+                    writer.add_page(page)
+            except Exception:
+                continue
+        if len(writer.pages) > 0:
+            with open(out_pdf_path, "wb") as fh:
+                writer.write(fh)
+            return True
+    except ImportError:
+        if lead_bytes:
+            with open(out_pdf_path, "wb") as fh:
+                fh.write(lead_bytes)
+            return True
+    return False
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--outdir", required=True)
+    ap.add_argument("--name", required=True)
+    ap.add_argument("--ai-pdf", default="yes")
+    args = ap.parse_args()
+
+    qc_dir = os.path.join(args.outdir, "QC_and_others")
+    os.makedirs(qc_dir, exist_ok=True)
+
+    extra_pdfs = [
+        os.path.join(args.outdir, "1.Filtering", "Contig_length_distribution.pdf"),
+        os.path.join(args.outdir, "1.Filtering", "Contig_length_distribution_after_filtering.pdf"),
+    ]
+    extra_pdfs.extend(sorted(glob.glob(os.path.join(args.outdir, "7.Stats", "busco_results", "*.pdf"))))
+    extra_pdfs.append(os.path.join(args.outdir, "7.Stats", "plotsr_results", "plotsr_assembly_reference_plot.pdf"))
+
+    base_bytes, ai_bytes = render_matplotlib_pages(args.outdir, args.name, args.ai_pdf == "yes")
+
+    summary_pdf = os.path.join(qc_dir, f"{args.name}_ILRA_QC_summary.pdf")
+    if append_existing_pdfs(base_bytes, extra_pdfs, summary_pdf):
+        print(f"Wrote unified QC summary PDF: {summary_pdf}")
+
+    if ai_bytes:
+        comm_pdf = os.path.join(qc_dir, f"{args.name}_ILRA_QC_commented.pdf")
+        if append_existing_pdfs(ai_bytes, extra_pdfs, comm_pdf):
+            print(f"Wrote AI-commented QC PDF: {comm_pdf}")
+
+
+if __name__ == "__main__":
+    main()

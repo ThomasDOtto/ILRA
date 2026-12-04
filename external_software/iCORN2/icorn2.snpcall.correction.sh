@@ -37,17 +37,17 @@ if [ -f "$ICORN2_HOME/picard.jar" ]; then
 	java -XX:-UseParallelGC -XX:ParallelGCThreads="$cores" -Djava.io.tmpdir="$TMPDIR" -jar "$ICORN2_HOME/picard.jar" \
 		ReorderSam -INPUT "$output_folder/out.sorted.markdup.bam" -OUTPUT "$output_folder/$genome.bam" \
 		-SEQUENCE_DICTIONARY "${genome%.*}.dict" -REFERENCE_SEQUENCE "$genome" -S true -VERBOSITY WARNING \
-		-COMPRESSION_LEVEL 6 -CREATE_INDEX true -TMP_DIR "$TMPDIR"
+		-COMPRESSION_LEVEL "${ICORN2_COMPRESSION_LEVEL:-6}" -CREATE_INDEX true -TMP_DIR "$TMPDIR"
 elif [ -n "${PICARD_JAR:-}" ] && [ -f "$PICARD_JAR" ]; then
 	java -XX:-UseParallelGC -XX:ParallelGCThreads="$cores" -Djava.io.tmpdir="$TMPDIR" -jar "$PICARD_JAR" \
 		ReorderSam -INPUT "$output_folder/out.sorted.markdup.bam" -OUTPUT "$output_folder/$genome.bam" \
 		-SEQUENCE_DICTIONARY "${genome%.*}.dict" -REFERENCE_SEQUENCE "$genome" -S true -VERBOSITY WARNING \
-		-COMPRESSION_LEVEL 6 -CREATE_INDEX true -TMP_DIR "$TMPDIR"
+		-COMPRESSION_LEVEL "${ICORN2_COMPRESSION_LEVEL:-6}" -CREATE_INDEX true -TMP_DIR "$TMPDIR"
 else
 	picard -XX:-UseParallelGC -XX:ParallelGCThreads="$cores" -Djava.io.tmpdir="$TMPDIR" \
 		ReorderSam -INPUT "$output_folder/out.sorted.markdup.bam" -OUTPUT "$output_folder/$genome.bam" \
 		-SEQUENCE_DICTIONARY "${genome%.*}.dict" -REFERENCE_SEQUENCE "$genome" -S true -VERBOSITY WARNING \
-		-COMPRESSION_LEVEL 6 -CREATE_INDEX true -TMP_DIR "$TMPDIR"
+		-COMPRESSION_LEVEL "${ICORN2_COMPRESSION_LEVEL:-6}" -CREATE_INDEX true -TMP_DIR "$TMPDIR"
 fi
 
 xms_full=$(( java_memory_num < 5 ? 1 : 5 ))

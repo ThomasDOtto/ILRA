@@ -19,7 +19,29 @@ use strict;
 use warnings;
 use List::Util qw(min max);
 use Getopt::Long;
-use mh12_utils;
+
+sub _ilra_fasta2length {
+    my ($fasta, $len_ref) = @_;
+    my $fh;
+    if ($fasta =~ /\.gz$/) {
+        open($fh, "-|", "gzip", "-dc", $fasta) or die "Cannot read gzipped FASTA $fasta: $!\n";
+    } else {
+        open($fh, "<", $fasta) or die "Cannot open FASTA $fasta: $!\n";
+    }
+    my $id;
+    while (my $line = <$fh>) {
+        chomp $line;
+        $line =~ s/\r$//;
+        if ($line =~ /^>(\S+)/) {
+            $id = $1;
+            $len_ref->{$id} //= 0;
+        } elsif (defined $id) {
+            $line =~ s/\s+//g;
+            $len_ref->{$id} += length($line);
+        }
+    }
+    close($fh);
+}
 
 my %options = (
     annotate      => 0,
@@ -251,10 +273,10 @@ sub fill_readlengths_hash {
         chomp $no_of_reads;
     }
     else {
-        mh12_utils::fasta2length($ops->{ref_fasta}, $lengths);
+        _ilra_fasta2length($ops->{ref_fasta}, $lengths);
 
         if ($ops->{qry_fasta}){
-            mh12_utils::fasta2length($ops->{qry_fasta}, $lengths);
+            _ilra_fasta2length($ops->{qry_fasta}, $lengths);
         }
 
         $no_of_reads = scalar keys %$lengths;
@@ -362,13 +384,16 @@ sub findOverlaps {
     }
     elsif ($options{type} eq "blast") {
         print "Running blast..." if $ops_ref->{verbose};
-        unless (-e "$ops_ref->{ref_fasta}.nhr") {
-            system "formatdb -p F -i $ops_ref->{ref_fasta}";
+        unless (-e "$ops_ref->{ref_fasta}.nhr" || -e "$ops_ref->{ref_fasta}.ndb") {
+            system("makeblastdb", "-in", $ops_ref->{ref_fasta}, "-dbtype", "nucl") == 0
+              or die "error running makeblastdb on $ops_ref->{ref_fasta}\n";
         }
 
+        my $q_ref = quotemeta($ops_ref->{ref_fasta});
+        my $q_qry = quotemeta($ops_ref->{qry_fasta});
         open $blast_filehandle,
-          "blastall -p blastn -F F -e 1e-10  -d $ops_ref->{ref_fasta} -i $ops_ref->{qry_fasta} -m 8 && echo \"lastline\" | "
-          or die "error running blast on $ops_ref->{ref_fasta}\n";
+          "blastn -task blastn -word_size 11 -reward 1 -penalty -3 -gapopen 5 -gapextend 2 -dust no -soft_masking false -evalue 1e-10 -db $q_ref -query $q_qry -outfmt 6 && echo \"lastline\" | "
+          or die "error running blastn on $ops_ref->{ref_fasta}\n";
 
         print "done\n" if $ops_ref->{verbose};
     }

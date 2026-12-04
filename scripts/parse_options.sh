@@ -31,12 +31,14 @@ Usage: ILRA.sh [-options config.yaml] [options]
   -a   | -assembly <path>               Draft long-read assembly FASTA (.fa/.fasta, optionally .gz) [required]
   -o   | -output <dir>                  Output directory [required]
   -n   | -name <prefix>                 Output assembly prefix (<name>.ILRA.fasta; defaults to assembly basename)
-  -I   | -Illumina_reads | -illumina_reads <prefix>
-                                        Paired-end Illumina root (<prefix>_1.fastq.gz and <prefix>_2.fastq.gz)
+  -I   | -Illumina_reads | -illumina_reads <prefix|accession>
+                                        Paired-end Illumina root (<prefix>_1.fastq.gz & _2.fastq.gz) OR ENA/SRA accession (e.g. ERR204288)
   -C   | -Correction_Illumina_reads | -correction_illumina_reads <yes|no>
                                         Perform Illumina-guided overlap filtering & polishing ('yes' default)
-  -c   | -corrected_reads <path>        Corrected long reads (.fa/.fq[.gz]) for Step 5 Circlator & Step 7 QC
-  -rlr | -raw_long_reads <path>         Optional raw long reads (.fa/.fq[.gz]) for standalone read-QC metrics only
+  -c   | -corrected_reads <path|accession>
+                                        Corrected long reads (.fa/.fq[.gz] or ENA/SRA accession) for Step 5 Circlator & Step 7 QC
+  -rlr | -raw_long_reads <path|accession>
+                                        Optional raw long reads (.fa/.fq[.gz] or ENA/SRA accession) for standalone read-QC metrics only
   -L   | -Long_reads_technology | -long_reads_technology <pb|ont>
                                         Long-read platform: 'pb' (PacBio, default) or 'ont' (Oxford Nanopore)
   -r   | -reference <path>              Reference genome FASTA (optional; skips Step 3 ABACAS2 if omitted)
@@ -51,19 +53,19 @@ Usage: ILRA.sh [-options config.yaml] [options]
   -qr  | -qc_reads <yes|no>             Run standalone read-QC-only stats on Illumina & long reads ('yes' default)
   -f   | -filter_contig_size <bp>       Minimum contig length retained in Step 1 (default: 5000)
 
-  #### Step 2a & 2b — Self-MegaBLAST Containment & Overlap Merging:
-  -MbW | -megablast_word_size <int>     MegaBLAST word size -W (default: 40)
-  -Mbe | -megablast_evalue <val>        MegaBLAST E-value threshold -e (default: 1e-80)
-  -MbF | -megablast_dust <yes|no>       MegaBLAST DUST low-complexity filter ('no' -> -F F default)
-  -Ol  | -overlap_length <bp>           Minimum MegaBLAST alignment length for containment/overlaps (default: 2000)
-  -Oi  | -overlap_identity <pct>        Minimum MegaBLAST % identity for containment/overlaps (default: 99)
+  #### Step 2a & 2b — Self-MegaBLAST (BLAST+) Containment & Overlap Merging:
+  -MbW | -megablast_word_size <int>     BLAST+ megablast word size -word_size (default: 40)
+  -Mbe | -megablast_evalue <val>        BLAST+ megablast E-value threshold -evalue (default: 1e-80)
+  -MbF | -megablast_dust <yes|no>       BLAST+ megablast DUST low-complexity filter ('no' default)
+  -Mbb | -blast_batch_size <bp>         BLAST+ -mt_mode 1 query batch size in bp (default: 500000)
+  -Ol  | -overlap_length <bp>           Minimum alignment length for containment/overlaps (default: 2000)
+  -Oi  | -overlap_identity <pct>        Minimum % identity for containment/overlaps (default: 99)
   -Of  | -overlap_fraction <pct>        Minimum % of smaller contig aligned to mark contained in Step 2a (default: 90)
   -Cd  | -contained_end_deviation <bp>  Max unaligned overhang (bp) for contained contigs in Step 2b (default: 50)
   -Od  | -overlap_end_deviation <bp>    Max unaligned overhang (bp) at contig ends for overlap merging in Step 2b (default: 50)
+  -Sa  | -step2b_aligner <aligner>      Step 2b short-read aligner: 'bwa-mem3' (default, auto-fallback), 'bwa-mem2', 'bwa', or 'bowtie2'
   -R   | -Range_insert_size | -range_insert_size <bp>
-                                        Illumina insert-size range for Step 2b SMALT mapping (default: 800)
-  -Smk | -smalt_kmer <int>              SMALT index k-mer length in Step 2b (default: 20)
-  -Sms | -smalt_step <int>              SMALT index step size in Step 2b (default: 3)
+                                        Max Illumina insert-size range for Step 2b mapping when using bowtie2 (default: 800)
   -F   | -filter_using_Illumina | -filter_using_illumina <yes|no>
                                         Filter out contigs lacking short-read coverage ('yes' default)
   -Ncr | -notcovered_ratio_threshold <float>
@@ -76,7 +78,7 @@ Usage: ILRA.sh [-options config.yaml] [options]
 
   #### Step 3 — ABACAS2 Reference Ordering:
   -As  | -abacas2_split <int>           Parallel TilingGraph blocks (default: block_size)
-  -Ab  | -abacas2_blast <0|1>           Run MegaBLAST for ACT comparison files (default: 1)
+  -Ab  | -abacas2_blast <0|1>           Run BLAST+ megablast for ACT comparison files (default: 1)
   -Aco | -abacas_check_overlap <0|1>    Enable ABACAS2 reference-guided overlap fusing (default: 0)
   -Ace | -abacas_max_contig_end <bp>    Max contig-end overhang (bp) in TilingGraph.pm when -Aco 1 (default: 500)
   -Aml | -abacas_min_length <bp>        Minimum MUMmer alignment length in ABACAS2 (default: 1000)
@@ -106,18 +108,20 @@ Usage: ILRA.sh [-options config.yaml] [options]
   -Cmi | -circlator_min_id <pct>        Circlator --merge_min_id (default: 95)
   -Cml | -circlator_min_len <bp>        Circlator --merge_min_length (default: 500)
 
-  #### Step 6 — Decontamination:
+  #### Step 6 — Decontamination (Kraken2 k2 Daemon / NCBI FCS):
   -k   | -Kraken2_databases | -kraken2_databases <name>
                                         Kraken2 DB folder inside -D (default: 'standard_eupathdb_48_kraken2_db')
+  -Kd  | -kraken2_use_daemon <yes|no>   Use Kraken2 >=2.17.1 'k2 classify --use-daemon' ('yes' default)
+  -Kkd | -kraken2_keep_daemon <yes|no>  Leave k2 daemon resident in RAM after Step 6 for subsequent runs ('no' default)
   -K   | -Kraken2_fast_mode | -kraken2_fast_mode <yes|no>
-                                        Copy Kraken2 DB to /dev/shm ('no' default)
+                                        DEPRECATED: k2 daemon mode replaces /dev/shm copying (kept for CLI compatibility)
   -Kcf | -kraken2_confidence <float>    Kraken2 --confidence threshold (default: 0.0)
   -Kku | -kraken2_keep_unclassified <yes|no>
                                         Retain Kraken2 unclassified contigs ('no' default)
 
-  #### Step 7 — Assembly QC, Synteny & Final Report:
+  #### Step 7 — Assembly QC, Synteny, Storage Tidying & Final Report:
   -q   | -quality_assesment | -quality_assessment <yes|no>
-                                        Run Step 7 evaluation, MultiQC, and Sphinx final_report.html ('yes' default)
+                                        Run Step 7 evaluation, MultiQC, QC PDF, IGV session, and Sphinx final_report.html ('yes' default)
   -Q   | -busco_db <dataset>            BUSCO lineage dataset (empty = auto-lineage)
   -Bp  | -busco_predictor <metaeuk|miniprot|augustus>
                                         BUSCO eukaryote predictor ('metaeuk' default)
@@ -128,14 +132,16 @@ Usage: ILRA.sh [-options config.yaml] [options]
   -Tw  | -telomere_window <bp>          Terminal scan window for telomere motifs (default: 1000)
   -Tap | -tapestry_extra_motifs <csv>   Extra motifs passed to Tapestry weave (default: 'TTAGGG,CTTATT')
   -Ngs | -ngenomesyn_min_len <bp>       NGenomeSyn minimum syntenic alignment length (default: 5000)
-  -Ti  | -tidy_tmp_files <yes|no>       Convert BAM/SAM to CRAM & pigz intermediates ('yes' default)
+  -excel | -convert_tables_excel <yes|no>
+                                        Export summary TSV tables as .xlsx alongside TSV downloads ('yes' default)
+  -Ti  | -tidy | -tidy_tmp_files <yes|no>
+                                        Convert retained BAMs to CRAM, pigz intermediate FASTAs, and relink report ('yes' default)
   -Tr  | -tidy_report_files <yes|no>    Hard-link deduplicate sphinx_report/html ('yes' default)
+  -cG  | -compression_level <1..9>      Compression level (1=fastest .. 9=smallest) for BAMs and gzipped FASTQ/FASTA ('6' default)
 
   #### Performance & Resources:
   -t   | -threads <int>                 CPU threads (default: 40)
   -b   | -block_size <int>              Parallel contig block size (default: 5)
-  -Bi  | -blast_block_size <int>        Step 2a MegaBLAST parallel block size (default: block_size)
-  -Bl  | -blast_block_size_large <int>  Retry block size for RAM-heavy MegaBLAST contigs (default: 2)
   -Mj  | -java_memory <str>             Max Java heap size, e.g. '32g' or '240g' (default: '240g')
   -lm  | -low_memory <yes|no>           Low-memory mode for iCORN2 ('no' default)
   -ls  | -low_space <yes|no>            Use /dev/shm for iCORN2 temp files ('no' default)
@@ -147,6 +153,7 @@ Usage: ILRA.sh [-options config.yaml] [options]
   -Lcw | -llm_context_window <tokens>   Model context window in tokens (e.g. 128000)
   -Mqa | -multiqc_ai_args <str>         Flags for scripts/multiqc_ai.py (default: '--per-section --builtin')
   -aii | -ai_insights <csv|all|no>      Sphinx AI insight tasks (default: 'all')
+  -aipdf | -ai_qc_pdf <yes|no>          Interleave AI commentary slides into <name>_ILRA_QC_commented.pdf ('yes' default)
 EOF
 			exit 0 ;;
 		-options) options_file=${arguments[index]} ;;
@@ -172,11 +179,13 @@ EOF
 		-MbW | -megablast_word_size) megablast_word_size=${arguments[index]} ;;
 		-Mbe | -megablast_evalue) megablast_evalue=${arguments[index]} ;;
 		-MbF | -megablast_dust) megablast_dust=${arguments[index]} ;;
+		-Mbb | -blast_batch_size) blast_batch_size=${arguments[index]} ;;
 		-Ol | -overlap_length) overlap_length=${arguments[index]} ;;
 		-Oi | -overlap_identity) overlap_identity=${arguments[index]} ;;
 		-Of | -overlap_fraction) overlap_fraction=${arguments[index]} ;;
 		-Cd | -contained_end_deviation) contained_end_deviation=${arguments[index]} ;;
 		-Od | -overlap_end_deviation) overlap_end_deviation=${arguments[index]} ;;
+		-Sa | -step2b_aligner) step2b_aligner=${arguments[index]} ;;
 		-R | -Range_insert_size | -range_insert_size) range_insert_size=${arguments[index]} ;;
 		-Smk | -smalt_kmer) smalt_kmer=${arguments[index]} ;;
 		-Sms | -smalt_step) smalt_step=${arguments[index]} ;;
@@ -211,7 +220,11 @@ EOF
 		-Cmi | -circlator_min_id) circlator_min_id=${arguments[index]} ;;
 		-Cml | -circlator_min_len) circlator_min_len=${arguments[index]} ;;
 		-k | -Kraken2_databases | -kraken2_databases) kraken2_databases=${arguments[index]} ;;
-		-K | -Kraken2_fast_mode | -kraken2_fast_mode) kraken2_fast_mode=${arguments[index]} ;;
+		-Kd | -kraken2_use_daemon) kraken2_use_daemon=${arguments[index]} ;;
+		-Kkd | -kraken2_keep_daemon) kraken2_keep_daemon=${arguments[index]} ;;
+		-K | -Kraken2_fast_mode | -kraken2_fast_mode)
+			kraken2_fast_mode=${arguments[index]}
+			echo "WARNING: -K/-kraken2_fast_mode is deprecated; Kraken2 >=2.17.1 k2 daemon mode replaces /dev/shm copying." ;;
 		-Kcf | -kraken2_confidence) kraken2_confidence=${arguments[index]} ;;
 		-Kku | -kraken2_keep_unclassified) kraken2_keep_unclassified=${arguments[index]} ;;
 		-q | -quality_assesment | -quality_assessment) quality_assessment=${arguments[index]} ;;
@@ -223,8 +236,10 @@ EOF
 		-Tw | -telomere_window) telomere_window=${arguments[index]} ;;
 		-Tap | -tapestry_extra_motifs) tapestry_extra_motifs=${arguments[index]} ;;
 		-Ngs | -ngenomesyn_min_len) ngenomesyn_min_len=${arguments[index]} ;;
-		-Ti | -tidy_tmp_files) tidy_tmp_files=${arguments[index]} ;;
+		-excel | -convert_tables_excel) convert_tables_excel=${arguments[index]} ;;
+		-Ti | -tidy | -tidy_tmp_files) tidy_tmp_files=${arguments[index]} ;;
 		-Tr | -tidy_report_files) tidy_report_files=${arguments[index]} ;;
+		-cG | -compression_level) compression_level=${arguments[index]} ;;
 		-t | -threads) threads=${arguments[index]} ;;
 		-b | -block_size) block_size=${arguments[index]} ;;
 		-Bi | -blast_block_size) blast_block_size=${arguments[index]} ;;
@@ -238,6 +253,7 @@ EOF
 		-Lcw | -llm_context_window) llm_context_window=${arguments[index]} ;;
 		-Mqa | -multiqc_ai_args) multiqc_ai_args=${arguments[index]} ;;
 		-aii | -ai_insights) ai_insights=${arguments[index]} ;;
+		-aipdf | -ai_qc_pdf) ai_qc_pdf=${arguments[index]} ;;
 		*)
 			echo "Error: unknown option '$argument'. Run 'ILRA.sh -h' to list valid options."
 			exit 1 ;;
@@ -317,11 +333,13 @@ fi
 : "${megablast_word_size:=40}"
 : "${megablast_evalue:=1e-80}"
 : "${megablast_dust:=no}"
+: "${blast_batch_size:=500000}"
 : "${overlap_length:=2000}"
 : "${overlap_identity:=99}"
 : "${overlap_fraction:=90}"
 : "${contained_end_deviation:=50}"
 : "${overlap_end_deviation:=50}"
+: "${step2b_aligner:=bwa-mem3}"
 : "${range_insert_size:=800}"
 : "${smalt_kmer:=20}"
 : "${smalt_step:=3}"
@@ -338,6 +356,7 @@ fi
 : "${java_memory:=240g}"
 : "${low_memory:=no}"
 : "${low_space:=no}"
+: "${compression_level:=6}"
 
 : "${abacas2_split:=0}"
 : "${abacas2_blast:=1}"
@@ -368,6 +387,8 @@ fi
 : "${circlator_min_len:=500}"
 
 : "${kraken2_databases:=standard_eupathdb_48_kraken2_db}"
+: "${kraken2_use_daemon:=yes}"
+: "${kraken2_keep_daemon:=no}"
 : "${kraken2_fast_mode:=no}"
 : "${kraken2_confidence:=0.0}"
 : "${kraken2_keep_unclassified:=no}"
@@ -381,6 +402,7 @@ fi
 : "${telomere_window:=1000}"
 : "${tapestry_extra_motifs:=TTAGGG,CTTATT}"
 : "${ngenomesyn_min_len:=5000}"
+: "${convert_tables_excel:=yes}"
 : "${tidy_tmp_files:=yes}"
 : "${tidy_report_files:=yes}"
 
@@ -390,6 +412,7 @@ fi
 : "${llm_context_window:=}"
 : "${multiqc_ai_args:=--per-section --builtin}"
 : "${ai_insights:=all}"
+: "${ai_qc_pdf:=yes}"
 
 ##### Strict Input Validation (Type, Enum, Shell-Safety & Path Resolution)
 _require_yn() {
@@ -419,20 +442,31 @@ _reject_shell_meta() {
 }
 
 for _yn_key in dry_run non_interactive correction_illumina_reads qc_reads megablast_dust \
-	filter_using_illumina merging_two_sided pilon kraken2_fast_mode kraken2_keep_unclassified \
-	quality_assessment structural_variants tidy_tmp_files tidy_report_files low_memory low_space; do
+	filter_using_illumina merging_two_sided pilon kraken2_use_daemon kraken2_keep_daemon \
+	kraken2_fast_mode kraken2_keep_unclassified quality_assessment structural_variants \
+	convert_tables_excel tidy_tmp_files tidy_report_files low_memory low_space ai_qc_pdf; do
 	_require_yn "$_yn_key"
 done
 
-for _int_key in filter_contig_size megablast_word_size overlap_length contained_end_deviation \
-	overlap_end_deviation range_insert_size smalt_kmer smalt_step abacas2_split abacas2_blast \
-	abacas_check_overlap abacas_max_contig_end abacas_min_length abacas_min_identity \
-	abacas_word_size abacas_split_contigs abacas_gap_size iterations_polishing parts_icorn2_split \
-	icorn2_fragment_size icorn2_min_qual icorn2_max_contig_size bowtie2_maxins winnowmap_kmer \
-	circlator_min_id circlator_min_len telomere_window ngenomesyn_min_len threads block_size \
-	blast_block_size blast_block_size_large; do
+for _int_key in filter_contig_size megablast_word_size blast_batch_size overlap_length \
+	contained_end_deviation overlap_end_deviation range_insert_size smalt_kmer smalt_step \
+	abacas2_split abacas2_blast abacas_check_overlap abacas_max_contig_end abacas_min_length \
+	abacas_min_identity abacas_word_size abacas_split_contigs abacas_gap_size \
+	iterations_polishing parts_icorn2_split icorn2_fragment_size icorn2_min_qual \
+	icorn2_max_contig_size bowtie2_maxins winnowmap_kmer circlator_min_id circlator_min_len \
+	telomere_window ngenomesyn_min_len threads block_size blast_block_size blast_block_size_large; do
 	_require_uint "$_int_key"
 done
+
+case "$compression_level" in
+	[1-9]) : ;;
+	*) echo "Error: -cG/-compression_level must be an integer from 1 to 9 (got '$compression_level')."; exit 1 ;;
+esac
+
+case "$step2b_aligner" in
+	bwa-mem3|bwa-mem2|bwa|bowtie2|auto) : ;;
+	*) echo "Error: -Sa/-step2b_aligner must be 'bwa-mem3', 'bwa-mem2', 'bwa', 'bowtie2', or 'auto' (got '$step2b_aligner')."; exit 1 ;;
+esac
 
 for _flt_key in megablast_evalue overlap_identity overlap_fraction notcovered_ratio_threshold \
 	merging_coverage_threshold merging_coverage_deviation winnowmap_distinct kraken2_confidence; do
@@ -509,7 +543,7 @@ for _safe_key in bowtie2_extra_args multiqc_ai_args pilon_fix ending_telomere_se
 	_reject_shell_meta "$_safe_key"
 done
 
-##### Required Paths & Normalization
+##### Required Paths, ENA/SRA Accession Detection & Normalization
 if [ -z "$assembly" ]; then
 	echo "Error: input assembly (-a / assembly:) was not provided. Run 'ILRA.sh -h' for usage."
 	exit 1
@@ -524,15 +558,48 @@ _abs_path() {
 	[ -z "$p" ] && return 0
 	[[ "$p" == /* ]] && printf '%s' "$p" || printf '%s/%s' "$PWD" "$p"
 }
+_is_ena_sra_acc() {
+	local s="$1"
+	[[ "$s" =~ ^((SRR|ERR|DRR|SRS|ERS|DRS|SRX|ERX|DRX|SRP|ERP|DRP|SAMN|SAMEA|SAMD|PRJNA|PRJEB|PRJDB)[0-9]+)(,((SRR|ERR|DRR|SRS|ERS|DRS|SRX|ERX|DRX|SRP|ERP|DRP|SAMN|SAMEA|SAMD|PRJNA|PRJEB|PRJDB)[0-9]+))*$ ]]
+}
+
 assembly=$(_abs_path "$assembly")
 output=$(_abs_path "$output")
 output=$(printf '%s' "$output" | sed -E 's#/{2,}#/#g; s#([^/])/+$#\1#')
-[ -n "$illumina_reads" ]  && illumina_reads=$(_abs_path "$illumina_reads")
-[ -n "$corrected_reads" ] && corrected_reads=$(_abs_path "$corrected_reads")
-[ -n "$raw_long_reads" ]  && raw_long_reads=$(_abs_path "$raw_long_reads")
-[ -n "$reference" ]       && reference=$(_abs_path "$reference")
-[ -n "$gff_file" ]        && gff_file=$(_abs_path "$gff_file")
-[ -n "$databases" ]       && databases=$(_abs_path "$databases")
+
+illumina_reads_is_acc=0
+if [ -n "$illumina_reads" ]; then
+	_cand_ill=$(_abs_path "$illumina_reads")
+	if [ ! -f "${_cand_ill}_1.fastq.gz" ] && [ ! -f "${_cand_ill}_1.fq.gz" ] && _is_ena_sra_acc "$illumina_reads"; then
+		illumina_reads_is_acc=1
+	else
+		illumina_reads="$_cand_ill"
+	fi
+fi
+
+corrected_reads_is_acc=0
+if [ -n "$corrected_reads" ]; then
+	_cand_cor=$(_abs_path "$corrected_reads")
+	if [ ! -f "$_cand_cor" ] && _is_ena_sra_acc "$corrected_reads"; then
+		corrected_reads_is_acc=1
+	else
+		corrected_reads="$_cand_cor"
+	fi
+fi
+
+raw_long_reads_is_acc=0
+if [ -n "$raw_long_reads" ]; then
+	_cand_raw=$(_abs_path "$raw_long_reads")
+	if [ ! -f "$_cand_raw" ] && _is_ena_sra_acc "$raw_long_reads"; then
+		raw_long_reads_is_acc=1
+	else
+		raw_long_reads="$_cand_raw"
+	fi
+fi
+
+[ -n "$reference" ] && reference=$(_abs_path "$reference")
+[ -n "$gff_file" ]  && gff_file=$(_abs_path "$gff_file")
+[ -n "$databases" ] && databases=$(_abs_path "$databases")
 
 if [ -z "$name" ]; then
 	name=$(basename "$assembly" | sed -E 's/\.(fasta|fa|fna)(\.gz)?$//; s/\.gz$//; s/[^A-Za-z0-9_.-]/_/g')
@@ -614,7 +681,10 @@ java_xms=$(( java_mem_num < 5 ? 1 : 5 ))
 export _JAVA_OPTIONS="-Xms${java_xms}g -Xmx${java_memory}"
 export ICORN2_MIN_QUAL="$icorn2_min_qual"
 export ICORN2_MAX_CONTIG_SIZE="$icorn2_max_contig_size"
+export ICORN2_COMPRESSION_LEVEL="$compression_level"
+export COMPRESSION_LEVEL="$compression_level"
 export BOWTIE2_MAXINS="$bowtie2_maxins"
 export BOWTIE2_EXTRA_ARGS="$bowtie2_extra_args"
 export PILON_FIX="$pilon_fix"
-export name telomere_seq_1 telomere_seq_2 debug quality_step
+export illumina_reads_is_acc corrected_reads_is_acc raw_long_reads_is_acc
+export name telomere_seq_1 telomere_seq_2 debug quality_step compression_level step2b_aligner blast_batch_size

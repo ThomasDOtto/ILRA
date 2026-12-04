@@ -78,7 +78,7 @@ if (length(contigs_short) > 0) {
     writeLines(fa_out, "tmp_discarded_chunks.fasta")
     system2("bowtie2-build", args = c("--threads", as.character(cores), new_assembly, "tmp_bt2_idx"), stdout = "tmp_bt2.log", stderr = "tmp_bt2.log")
     cat("Bowtie2 alignment of the discarded contigs back to the filtered assembly:\n", file = "Contigs_length_stats.txt", append = TRUE)
-    bt_out <- system2("bowtie2", args = c("-f", "-t", "-x", "tmp_bt2_idx", "-p", as.character(cores), "--very-sensitive", "-U", "tmp_discarded_chunks.fasta", "-S", "tmp_bt2.sam"), stdout = TRUE, stderr = TRUE)
+    bt_out <- system2("bowtie2", args = c("-f", "-t", "-x", "tmp_bt2_idx", "-p", as.character(cores), "--very-sensitive", "-U", "tmp_discarded_chunks.fasta", "-S", "/dev/null"), stdout = TRUE, stderr = TRUE)
     cat(bt_out, file = "Contigs_length_stats.txt", sep = "\n", append = TRUE)
     unlink(Sys.glob("tmp_bt2*"))
     unlink("tmp_discarded_chunks.fasta")

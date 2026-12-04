@@ -27,22 +27,40 @@ echo -e "=======================================================================
 
 echo "Inputs & References:"
 dry_file "input assembly (-a)" "$assembly"
-if [ "$correction_illumina_reads" == "yes" ]; then
-	dry_file "Illumina R1 (-I)" "${illumina_reads}_1.fastq.gz"
-	dry_file "Illumina R2 (-I)" "${illumina_reads}_2.fastq.gz"
-elif [ -n "$illumina_reads" ]; then
-	dry_file "Illumina R1 (-I, QC only)" "${illumina_reads}_1.fastq.gz"
-	dry_file "Illumina R2 (-I, QC only)" "${illumina_reads}_2.fastq.gz"
+if [ "$correction_illumina_reads" == "yes" ] || [ -n "$illumina_reads" ]; then
+	if [ "${illumina_reads_is_acc:-0}" -eq 1 ]; then
+		if ! python3 "$CURRENT_DIR_SCRIPTS/ena_download.py" --accession "$illumina_reads" --mode paired --preview; then
+			dry_err "Could not resolve Illumina ENA/SRA accession '$illumina_reads'"
+		fi
+	else
+		dry_file "Illumina R1 (-I)" "${illumina_reads}_1.fastq.gz"
+		dry_file "Illumina R2 (-I)" "${illumina_reads}_2.fastq.gz"
+	fi
 else
 	dry_warn "Illumina reads not provided (-C no): Step 2b overlap coverage check and Step 4 short-read polishing will be skipped"
 fi
 
 if [ -n "$corrected_reads" ]; then
-	dry_file "corrected long reads (-c)" "$corrected_reads"
+	if [ "${corrected_reads_is_acc:-0}" -eq 1 ]; then
+		if ! python3 "$CURRENT_DIR_SCRIPTS/ena_download.py" --accession "$corrected_reads" --mode long --preview; then
+			dry_err "Could not resolve corrected long-read ENA/SRA accession '$corrected_reads'"
+		fi
+	else
+		dry_file "corrected long reads (-c)" "$corrected_reads"
+	fi
 else
 	dry_warn "corrected_reads (-c) not provided: Step 5 Circlator and Step 7 Tapestry will be skipped"
 fi
-[ -n "$raw_long_reads" ] && dry_file "raw long reads (-rlr)" "$raw_long_reads"
+
+if [ -n "$raw_long_reads" ]; then
+	if [ "${raw_long_reads_is_acc:-0}" -eq 1 ]; then
+		if ! python3 "$CURRENT_DIR_SCRIPTS/ena_download.py" --accession "$raw_long_reads" --mode long --preview; then
+			dry_err "Could not resolve raw long-read ENA/SRA accession '$raw_long_reads'"
+		fi
+	else
+		dry_file "raw long reads (-rlr)" "$raw_long_reads"
+	fi
+fi
 
 if [ -n "$reference" ]; then
 	dry_file "reference genome (-r)" "$reference"
@@ -75,8 +93,21 @@ while [ ! -d "$_probe" ] && [ "$_probe" != "/" ]; do _probe=$(dirname "$_probe")
 if [ -w "$_probe" ]; then dry_ok "$dir is writable (via $_probe)"; else dry_err "$dir cannot be created or written ($_probe is not writable)"; fi
 
 echo -e "\nRequired & Optional Tools:"
-dry_tool ILRA.removesmalls.pl ILRA.findoverlaps_ver3.pl assembly-stats formatdb megablast parallel samtools bedtools pigz seqkit Rscript python3 perl
-[ "$correction_illumina_reads" == "yes" ] && dry_tool smalt bowtie2 java
+dry_tool ILRA.removesmalls.pl ILRA.findoverlaps_ver3.pl assembly-stats makeblastdb blastn parallel samtools bedtools pigz seqkit Rscript python3 perl
+if [ "$correction_illumina_reads" == "yes" ]; then
+	dry_tool bowtie2 java
+	if command -v bwa-mem3 >/dev/null 2>&1; then
+		dry_ok "Step 2b aligner: bwa-mem3 ($(command -v bwa-mem3))"
+	elif command -v bwa-mem2 >/dev/null 2>&1; then
+		dry_ok "Step 2b aligner fallback: bwa-mem2 ($(command -v bwa-mem2))"
+	elif command -v bwa >/dev/null 2>&1; then
+		dry_ok "Step 2b aligner fallback: bwa ($(command -v bwa))"
+	elif command -v bowtie2 >/dev/null 2>&1; then
+		dry_ok "Step 2b aligner fallback: bowtie2 ($(command -v bowtie2))"
+	else
+		dry_err "No Step 2b aligner (bwa-mem3, bwa-mem2, bwa, or bowtie2) found in PATH"
+	fi
+fi
 [ "$doAbacas2" -eq 1 ] && dry_tool abacas2.nonparallel.sh nucmer delta-filter show-coords fastaq
 if [ "$correction_illumina_reads" == "yes" ]; then
 	if [ "$pilon" == "yes" ]; then
@@ -86,8 +117,15 @@ if [ "$correction_illumina_reads" == "yes" ]; then
 	fi
 fi
 [ -n "$corrected_reads" ] && dry_tool meryl winnowmap circlator
-[[ "$mode" == "taxon" || "$mode" == "both" ]] && dry_tool kraken2 rcf taxonkit extract_kraken_reads.py
-[[ "$mode" == "blast" || "$mode" == "both" ]] && dry_tool blastn blastdbcmd vecscreen VSlistTo1HitPerLine.sh
+if [[ "$mode" == "taxon" || "$mode" == "both" ]]; then
+	if command -v k2 >/dev/null 2>&1; then
+		dry_ok "k2 ($(command -v k2))"
+	else
+		dry_tool kraken2
+	fi
+	dry_tool rcf taxonkit extract_kraken_reads.py
+fi
+[[ "$mode" == "blast" || "$mode" == "both" ]] && dry_tool blastn blastdbcmd makeblastdb vecscreen VSlistTo1HitPerLine.sh
 if [ "$quality_assessment" == "yes" ]; then
 	dry_tool gtool.py quast.py busco
 	[ -n "$illumina_reads" ] && dry_tool fastqc
@@ -101,14 +139,15 @@ echo "  project name:     $name -> $dir/$name.ILRA.fasta"
 echo "  steps range:      $debug_step -> ${end_step}"
 echo "  step 0 read QC:   $qc_reads (read-QC-only; Illumina=${illumina_reads:-none}, long_reads=${corrected_reads:-none})"
 echo "  step 1 filter:    contigs >= $filter_contig_size bp"
-echo "  step 2 overlaps:  MegaBLAST (W=$megablast_word_size, e=$megablast_evalue, dust=$megablast_dust, len>=$overlap_length, id>=$overlap_identity%, contained>=$overlap_fraction%)"
-echo "                    Step 2b SMALT (k=$smalt_kmer, s=$smalt_step, R=$range_insert_size) + streaming findoverlaps (Cd=$contained_end_deviation, Od=$overlap_end_deviation, Mc=$merging_coverage_threshold+$merging_coverage_deviation, two_sided=$merging_two_sided, filter_uncov=$filter_using_illumina@$notcovered_ratio_threshold)"
+echo "  step 2 overlaps:  BLAST+ megablast (W=$megablast_word_size, e=$megablast_evalue, dust=$megablast_dust, batch=$blast_batch_size, len>=$overlap_length, id>=$overlap_identity%, contained>=$overlap_fraction%)"
+echo "                    Step 2b aligner=$step2b_aligner (R=$range_insert_size) + streaming findoverlaps (Cd=$contained_end_deviation, Od=$overlap_end_deviation, Mc=$merging_coverage_threshold+$merging_coverage_deviation, two_sided=$merging_two_sided, filter_uncov=$filter_using_illumina@$notcovered_ratio_threshold)"
 echo "  step 3 ABACAS2:   $( [ "$doAbacas2" -eq 1 ] && echo "enabled ($abacas_comparison, len>=$abacas_min_length, id>=$abacas_min_identity%, check_overlap=$abacas_check_overlap, max_end=$abacas_max_contig_end, gap=$abacas_gap_size)" || echo "skipped (no reference)" )"
 echo "  step 4 polishing: $( [ "$correction_illumina_reads" == "yes" ] && echo "$( [ "$pilon" == "yes" ] && echo "Pilon (--fix $pilon_fix)" || echo "iCORN2 (frag=$icorn2_fragment_size, minQual=$icorn2_min_qual, maxContig=$icorn2_max_contig_size)" ), $iterations_polishing iteration(s), Bowtie2 -X $bowtie2_maxins" || echo "skipped (-C no)" )"
-echo "  step 5 circlator: $( [ -n "$corrected_reads" ] && echo "regex '$seq_circularize' (Winnowmap k=$winnowmap_kmer, Circlator min_id=$circlator_min_id, min_len=$circlator_min_len)" || echo "skipped (no -c)" )"
-echo "  step 6 decontam:  mode=$mode$( [[ "$mode" == "taxon" || "$mode" == "both" ]] && echo " (Kraken2 db=$kraken2_databases, conf=$kraken2_confidence, keep_unclassified=$kraken2_keep_unclassified)" )"
-echo "  step 7 final QC:  $quality_assessment (BUSCO db=${busco_db:-auto}, predictor=$busco_predictor, telomere_window=${telomere_window}bp, MultiQC + Sphinx final_report.html)"
-echo "  AI insights:      $( [ -n "$LLM_ENDPOINT" ] && echo "enabled (model=${LLM_MODEL:-default}, tasks=$ai_insights; endpoint & key redacted)" || echo "disabled (no llm_endpoint)" )"
+echo "  step 5 circlator: $( [ -n "$corrected_reads" ] && echo "regex '$seq_circularize' (Winnowmap k=$winnowmap_kmer -> BAM, Circlator min_id=$circlator_min_id, min_len=$circlator_min_len)" || echo "skipped (no -c)" )"
+echo "  step 6 decontam:  mode=$mode$( [[ "$mode" == "taxon" || "$mode" == "both" ]] && echo " (Kraken2 k2 daemon=$kraken2_use_daemon, db=$kraken2_databases, conf=$kraken2_confidence, keep_unclassified=$kraken2_keep_unclassified)" )"
+echo "  step 7 final QC:  $quality_assessment (BUSCO db=${busco_db:-auto}, predictor=$busco_predictor, telomere_window=${telomere_window}bp, excel=$convert_tables_excel, MultiQC + QC PDF + IGV + Sphinx final_report.html)"
+echo "  storage & tidy:   tidy_tmp_files=$tidy_tmp_files, tidy_report_files=$tidy_report_files, compression_level=$compression_level (no uncompressed .sam)"
+echo "  AI insights:      $( [ -n "$LLM_ENDPOINT" ] && echo "enabled (model=${LLM_MODEL:-default}, tasks=$ai_insights, ai_qc_pdf=$ai_qc_pdf; endpoint & key redacted)" || echo "disabled (no llm_endpoint)" )"
 echo "  resources:        $threads threads, block_size=$block_size, java_memory=$java_memory, low_memory=$low_memory, low_space=$low_space"
 
 echo ""

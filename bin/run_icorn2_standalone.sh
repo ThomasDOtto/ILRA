@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-ILRA_ROOT=<ILRA_GITHUB_REPO_CLONED>
+ILRA_ROOT="${ILRA_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 EXTERNAL_SOFTWARE_DIR=$ILRA_ROOT/external_software
 conda_envs_path=$EXTERNAL_SOFTWARE_DIR/ILRA
 
@@ -23,7 +23,7 @@ SEQ_PARTS=0                     # -P / parts_icorn2_split, ILRA default (no spli
 LOW_MEM=no
 LOW_SPA=no
 
-WORKDIR=<WHERE_YOU_WANT_YOUR_OUTPUT>
+WORKDIR="${WORKDIR:-$PWD/icorn2_standalone_out}"
 mkdir -p "$WORKDIR"
 cd "$WORKDIR"
 

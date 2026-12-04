@@ -21,9 +21,13 @@ mode: "light"
 non_interactive: "yes"
 
 # Matches the published test_data benchmark settings:
+step2b_aligner: "bwa-mem3"
 iterations_polishing: 3
 threads: 8
 block_size: 4
 java_memory: "16g"
+compression_level: 6
+convert_tables_excel: "yes"
+tidy_tmp_files: "yes"
 quality_assessment: "yes"
 busco_db: "plasmodium_odb10"

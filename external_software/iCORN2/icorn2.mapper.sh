@@ -48,24 +48,30 @@ bowtie2 -t -x "$output_folder/$genome" -p "$cores" -X "$insertSize" "${bt2_extra
 	| awk -v a="$readRoot" '{if ($1~/^@/) {print} else {print $0"\tRG:Z:"a}}' \
 	| samtools view -@ "$cores" -f 0x2 -u -t "$genome.fai" - \
 	| samtools reheader -c 'sed "$ a\@RG\tID:$readRoot\tSM:1"' - \
-	| samtools sort -@ "$half_cores" -n -l 6 -m 4G -o "$output_folder/$resultname/out.bam" -
+	| samtools sort -@ "$half_cores" -n -l "${ICORN2_COMPRESSION_LEVEL:-6}" -m 4G -o "$output_folder/$resultname/out.bam" -
 rm -f "$output_folder/$genome".*
 cat "$resultname/bowtie2_align.log_out.txt"
 echo -e "\nBowtie2 DONE"
 
-### Executing MarkDuplicatesSpark (GATK4 requires OpenJDK 8/11/17)
+### Executing MarkDuplicatesSpark (GATK <=4.3 requires OpenJDK 8; GATK >=4.4 uses Java 17 from conda)
 echo -e "\nCalling MarkDuplicatesSpark (GATK)..."
-for j8 in "${ICORN2_JAVA8_HOME:-}" "$ICORN2_HOME/jdk8u302-b08" "/opt/jdk8"; do
-	if [ -n "$j8" ] && [ -x "$j8/bin/java" ]; then
-		PATH="$j8/bin:$PATH"
-		export JAVA_HOME="$j8"
-		break
-	fi
-done
 if [ -x "$ICORN2_HOME/gatk" ]; then
 	GATK_BIN="$ICORN2_HOME/gatk"
 else
 	GATK_BIN="gatk"
+fi
+_need_java8=0
+if [[ "${GATK_LOCAL_JAR:-}" == *gatk-package-4.[0-3]* ]] || [[ "$(readlink -f "$(command -v "$GATK_BIN" 2>/dev/null || true)" 2>/dev/null)" == *gatk4-4.[0-3]* ]]; then
+	_need_java8=1
+fi
+if [ "$_need_java8" -eq 1 ]; then
+	for j8 in "${ICORN2_JAVA8_HOME:-}" "$ICORN2_HOME/jdk8u302-b08" "/opt/jdk8"; do
+		if [ -n "$j8" ] && [ -x "$j8/bin/java" ]; then
+			PATH="$j8/bin:$PATH"
+			export JAVA_HOME="$j8"
+			break
+		fi
+	done
 fi
 "$GATK_BIN" MarkDuplicatesSpark -I "$output_folder/$resultname/out.bam" -O "$output_folder/$resultname/out.sorted.markdup.bam" \
 	-VS SILENT -OBI true --create-output-bam-splitting-index false --tmp-dir "$TMPDIR" \

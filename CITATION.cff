@@ -1,0 +1,58 @@
+cff-version: 1.2.0
+message: "If you use ILRA, please cite the article below and the version/Zenodo release of the software you used."
+title: ILRA
+abstract: "Automatic improvement, contiguation, iterative homopolymer polishing, decontamination, circularization, and quality control of long-read genome assemblies."
+type: software
+version: 2.0.0
+date-released: "2026-12-04"
+license: GPL-3.0
+repository-code: "https://github.com/ThomasDOtto/ILRA"
+doi: 10.5281/zenodo.7516750
+authors:
+  - family-names: Ruiz
+    given-names: José Luis
+  - family-names: Reimering
+    given-names: Susanne
+  - family-names: Escobar-Prieto
+    given-names: Juan David
+  - family-names: Brancucci
+    given-names: Nicolas M. B.
+  - family-names: Echeverry
+    given-names: Diego F.
+  - family-names: Abdi
+    given-names: Abdirahman I.
+  - family-names: Marti
+    given-names: Matthias
+  - family-names: Gómez-Díaz
+    given-names: Elena
+  - family-names: Otto
+    given-names: Thomas D.
+preferred-citation:
+  type: article
+  title: "From contigs towards chromosomes: automatic improvement of long read assemblies (ILRA)"
+  journal: "Briefings in Bioinformatics"
+  volume: 24
+  issue: 4
+  pages: bbad248
+  year: 2023
+  doi: 10.1093/bib/bbad248
+  url: "https://doi.org/10.1093/bib/bbad248"
+  authors:
+    - family-names: Ruiz
+      given-names: José Luis
+    - family-names: Reimering
+      given-names: Susanne
+    - family-names: Escobar-Prieto
+      given-names: Juan David
+    - family-names: Brancucci
+      given-names: Nicolas M. B.
+    - family-names: Echeverry
+      given-names: Diego F.
+    - family-names: Abdi
+      given-names: Abdirahman I.
+    - family-names: Marti
+      given-names: Matthias
+    - family-names: Gómez-Díaz
+      given-names: Elena
+    - family-names: Otto
+      given-names: Thomas D.

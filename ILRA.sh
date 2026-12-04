@@ -27,10 +27,10 @@ if [ ! -f "$assembly" ]; then
 	echo -e "ERROR: Input assembly does not exist: $assembly"
 	exit 1
 fi
-if [ "$perform_correction" == "yes" ]; then
+if [ "$perform_correction" == "yes" ] && [ "${illumina_reads_is_acc:-0}" -eq 0 ]; then
 	if [ ! -f "${illuminaReads}_1.fastq.gz" ] || [ ! -f "${illuminaReads}_2.fastq.gz" ]; then
 		echo -e "ERROR: Illumina paired-end files not found: ${illuminaReads}_1.fastq.gz / ${illuminaReads}_2.fastq.gz"
-		echo -e "Check naming/paths, or pass '-C no' (correction_illumina_reads: \"no\") to run without Illumina reads."
+		echo -e "Check naming/paths, pass an ENA/SRA accession, or pass '-C no' to run without Illumina reads."
 		exit 1
 	fi
 fi
@@ -42,10 +42,21 @@ if [ -n "$gff_file" ] && [ ! -f "$gff_file" ]; then
 	echo -e "ERROR: Reference GFF/BED file does not exist: $gff_file"
 	exit 1
 fi
-if [ -n "$correctedReads" ] && [ ! -f "$correctedReads" ]; then
+if [ -n "$correctedReads" ] && [ "${corrected_reads_is_acc:-0}" -eq 0 ] && [ ! -f "$correctedReads" ]; then
 	echo -e "ERROR: Corrected long reads file does not exist: $correctedReads"
 	exit 1
 fi
+
+##### Signal Trap for Scoped Kraken2 Daemon Cleanup
+_ilra_k2_tmp=""
+_ilra_cleanup_trap() {
+	if [ -n "$_ilra_k2_tmp" ] && [ -d "$_ilra_k2_tmp" ]; then
+		command -v k2 >/dev/null 2>&1 && TMPDIR="$_ilra_k2_tmp" k2 clean --stop-daemon &>/dev/null || true
+		rm -rf "$_ilra_k2_tmp" 2>/dev/null || true
+	fi
+}
+trap '_ilra_cleanup_trap; exit 130' INT
+trap '_ilra_cleanup_trap; exit 143' TERM
 
 ##### Resume / Overwrite Handling
 if [[ "$debug" == "all" ]] && [[ -d "$dir" ]] && [ -n "$(ls -A "$dir" 2>/dev/null | grep -E '^[0-9]\.')" ]; then
@@ -89,6 +100,25 @@ fi
 
 mkdir -p "$dir" "$dir/QC_and_others/tables" "$dir/QC_and_others/plots"
 record_run_parameters
+
+##### Optional ENA / SRA Auto-Download for -I, -c, and -rlr
+if [ "${illumina_reads_is_acc:-0}" -eq 1 ]; then
+	echo -e "\nDownloading paired-end Illumina reads from ENA/SRA ($illuminaReads, compression_level=$compression_level)..."
+	mkdir -p "$dir/0.Read_QC/ena_reads"
+	illuminaReads=$(python3 "$CURRENT_DIR_SCRIPTS/ena_download.py" --accession "$illuminaReads" --mode paired --download --dest-dir "$dir/0.Read_QC/ena_reads" --out-name "illumina_ena" --threads "$cores" --compression-level "$compression_level")
+	illumina_reads="$illuminaReads"
+fi
+if [ "${corrected_reads_is_acc:-0}" -eq 1 ]; then
+	echo -e "\nDownloading corrected/long reads from ENA/SRA ($correctedReads, compression_level=$compression_level)..."
+	mkdir -p "$dir/0.Read_QC/ena_reads"
+	correctedReads=$(python3 "$CURRENT_DIR_SCRIPTS/ena_download.py" --accession "$correctedReads" --mode long --download --dest-dir "$dir/0.Read_QC/ena_reads" --out-name "long_reads_ena" --threads "$cores" --compression-level "$compression_level")
+	corrected_reads="$correctedReads"
+fi
+if [ "${raw_long_reads_is_acc:-0}" -eq 1 ]; then
+	echo -e "\nDownloading raw long reads from ENA/SRA ($raw_long_reads, compression_level=$compression_level)..."
+	mkdir -p "$dir/0.Read_QC/ena_reads"
+	raw_long_reads=$(python3 "$CURRENT_DIR_SCRIPTS/ena_download.py" --accession "$raw_long_reads" --mode long --download --dest-dir "$dir/0.Read_QC/ena_reads" --out-name "raw_long_reads_ena" --threads "$cores" --compression-level "$compression_level")
+fi
 
 orig_assembly_input="$assembly"
 if [[ "$assembly" == *.gz ]]; then
@@ -166,7 +196,7 @@ if [[ "$debug" == "all" || "$debug" == "step1" ]]; then
 		| sed '/[[:punct:]]*/{s/[^[:alnum:][:space:]>_]/_/g}' > 01.assembly.fa
 	short_contigs=$(grep -v "###" ../Excluded.contigs.fofn | awk 'NF' | cut -f1 | tr '\n' '|')
 	ILRA.removesmalls.R "$PWD/01.assembly.fa" "$assembly" "$short_contigs" "$cores"
-	formatdb -p F -i "$dir/1.Filtering/01.assembly.fa"
+	makeblastdb -dbtype nucl -in "$dir/1.Filtering/01.assembly.fa" >/dev/null 2>&1
 	if [ -n "$short_contigs" ]; then
 		echo -e "\nDiscarded $(echo -n "$short_contigs" | sed 's,|$,,g' | tr '|' '\n' | awk 'NF' | wc -l) short contigs (< ${contigs_threshold_size} bp): $(grep 'overall alignment rate' Contigs_length_stats.txt 2>/dev/null)"
 	fi
@@ -179,49 +209,36 @@ if [[ "$debug" == "all" || "$debug" == "step1" ]]; then
 	_check_end_step "step1"
 fi
 
-#### STEP 2a: Self-MegaBLAST & Contained Contig Removal
+#### STEP 2a: Self-MegaBLAST (Modern BLAST+ -mt_mode 1) & Contained Contig Removal
 if [[ "$debug" == "all" || "$debug" == "step2a" ]]; then
 	test_installation_dependencies.sh step2a
 	if [[ ! -d "$dir/1.Filtering" ]]; then
 		mkdir -p "$dir/1.Filtering"; ln -sf "$assembly" "$dir/1.Filtering/01.assembly.fa"
-		formatdb -p F -i "$dir/1.Filtering/01.assembly.fa"
+		makeblastdb -dbtype nucl -in "$dir/1.Filtering/01.assembly.fa" >/dev/null 2>&1
+	elif [[ ! -f "$dir/1.Filtering/01.assembly.fa.nhr" ]] && [[ ! -f "$dir/1.Filtering/01.assembly.fa.nin" ]] && [[ ! -f "$dir/1.Filtering/01.assembly.fa.ndb" ]]; then
+		makeblastdb -dbtype nucl -in "$dir/1.Filtering/01.assembly.fa" >/dev/null 2>&1
 	fi
 	time1=$(date +%s)
-	echo -e "\n\nSTEP 2a: Self-MegaBLAST & contained contig filtering starting... ($(date))\n"
+	echo -e "\n\nSTEP 2a: Self-MegaBLAST (BLAST+ -mt_mode 1) & contained contig filtering starting... ($(date))\n"
 	mkdir -p "$dir/2.MegaBLAST"; cd "$dir/2.MegaBLAST" || exit 1; rm -rf ./*
-	mb_dust_flag="F"
-	[ "$megablast_dust" == "yes" ] && mb_dust_flag="T"
-
-	if [ "$cores" -ge "$blast_blocks_size" ] && [ "$blast_blocks_size" -gt 0 ]; then
-		awk '{ if (substr($0, 1, 1)==">") {filename=(substr($0,2) ".fa")} print $0 > filename }' "$dir/1.Filtering/01.assembly.fa"
-		arr=($(ls -1S ./*.fa 2>/dev/null | sed 's,^\./,,'))
-		mb_threads=$(( cores / blast_blocks_size * 2 ))
-		[ "$mb_threads" -lt 1 ] && mb_threads=1
-		\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" parallel --verbose --joblog megablast_parallel_log_out_2.txt \
-			-j "$blast_blocks_size" megablast -W "$megablast_word_size" -F "$mb_dust_flag" -a "$mb_threads" -m 8 -e "$megablast_evalue" \
-			-d "$dir/1.Filtering/01.assembly.fa" -i {} -o comp.self1.{}.blast ::: "${arr[@]}" &> megablast_parallel_log_out.txt
-		awk -F"\t" 'NR==1; NR > 1{OFS="\t"; $3=strftime("%Y-%m-%d %H:%M:%S", $3); print $0}' megablast_parallel_log_out_2.txt > tmp && mv tmp megablast_parallel_log_out_2.txt
-
-		if [ "$(awk 'NR>1 && $9 == 9 {c++} END{print c+0}' megablast_parallel_log_out_2.txt)" -gt 0 ]; then
-			arr_retry=($(awk 'NR>1 && $9 == 9 {print $NF}' megablast_parallel_log_out_2.txt))
-			cores_split=$(( cores / (blast_blocks_size_large > 0 ? blast_blocks_size_large : 1) ))
-			[ "$cores_split" -lt 1 ] && cores_split=1
-			\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" parallel --verbose --joblog megablast_parallel_log_out_2_2.txt \
-				-j "$blast_blocks_size_large" megablast -W "$megablast_word_size" -F "$mb_dust_flag" -a "$cores_split" -m 8 -e "$megablast_evalue" \
-				-d "$dir/1.Filtering/01.assembly.fa" -i {} -o comp.self1.{}.blast ::: "${arr_retry[@]}" &> megablast_parallel_log_out2.txt
-			awk -F"\t" 'NR==1; NR > 1{OFS="\t"; $3=strftime("%Y-%m-%d %H:%M:%S", $3); print $0}' megablast_parallel_log_out_2_2.txt > tmp && mv tmp megablast_parallel_log_out_2_2.txt
-		fi
-		if [ -f megablast_parallel_log_out_2_2.txt ] && [ "$(awk 'NR>1 && $9 == 9 {c++} END{print c+0}' megablast_parallel_log_out_2_2.txt)" -gt 0 ]; then
-			echo -e "\nERROR: MegaBLAST failed on large contigs due to RAM limits. Check megablast_parallel_log_out_2_2.txt or set -Bl 1.\n"
-			exit 1
-		fi
-		cat ./*.fa.blast | awk -v overlap_identity="$overlap_identity" -v overlap_length="$overlap_length" '$3 > overlap_identity && $4 > overlap_length && $1 != $2' > comp.self1.blast
-		rm -f ./*.fa ./*.fa.blast
-	else
-		megablast -W "$megablast_word_size" -F "$mb_dust_flag" -a "$cores" -m 8 -e "$megablast_evalue" \
-			-d "$dir/1.Filtering/01.assembly.fa" -i "$dir/1.Filtering/01.assembly.fa" \
-			| awk -v overlap_identity="$overlap_identity" -v overlap_length="$overlap_length" '$3 > overlap_identity && $4 > overlap_length && $1 != $2' > comp.self1.blast
+	mb_dust_opt="no"
+	mb_soft_opt="false"
+	if [ "$megablast_dust" == "yes" ]; then
+		mb_dust_opt="yes"
+		mb_soft_opt="true"
 	fi
+
+	BATCH_SIZE="$blast_batch_size" \time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" \
+		blastn -task megablast -mt_mode 1 -num_threads "$cores" \
+		-word_size "$megablast_word_size" -dust "$mb_dust_opt" -soft_masking "$mb_soft_opt" \
+		-reward 1 -penalty -3 -window_size 0 \
+		-perc_identity "$overlap_identity" -evalue "$megablast_evalue" \
+		-outfmt 6 -db "$dir/1.Filtering/01.assembly.fa" -query "$dir/1.Filtering/01.assembly.fa" \
+		-out comp.self1.raw.blast &> megablast_log_out.txt
+
+	awk -v overlap_identity="$overlap_identity" -v overlap_length="$overlap_length" \
+		'$3 > overlap_identity && $4 > overlap_length && $1 != $2' comp.self1.raw.blast > comp.self1.blast
+	rm -f comp.self1.raw.blast
 	ILRA.addLengthBlast.pl "$dir/1.Filtering/01.assembly.fa" "$dir/1.Filtering/01.assembly.fa" comp.self1.blast &> /dev/null
 
 	echo -e "STEP 2a: Identifying contained contigs (identity > ${overlap_identity}%, length > ${overlap_length} bp, fraction > ${overlap_fraction}%)..."
@@ -234,22 +251,22 @@ if [[ "$debug" == "all" || "$debug" == "step2a" ]]; then
 	awk -v overlap_identity="$overlap_identity" -v overlap_length="$overlap_length" '$3 > overlap_identity && $4 > overlap_length' comp.self1.blast.length \
 		| ILRA.deleteEntryinBlast.pl List.Contained.fofn > Blast.merge.blast.length
 	time2a_end=$(date +%s)
-	record_step_time "Step 2a" "MegaBLAST Containment" "$time1" "$time2a_end" "completed"
+	record_step_time "Step 2a" "BLAST+ MegaBLAST Containment" "$time1" "$time2a_end" "completed"
 	debug="all"
 	_check_end_step "step2a"
 fi
 
-#### STEP 2b: Overlap Validation & Merging via SMALT + Streaming findoverlaps
+#### STEP 2b: Overlap Validation & Merging via bwa-mem3 + Streaming findoverlaps
 if [[ "$debug" == "all" || "$debug" == "step2b" ]]; then
 	test_installation_dependencies.sh step2b
 	time2b=$(date +%s)
 	echo -e "\n\nSTEP 2b: Overlap validation & merging starting... ($(date))\n"
 	cd "$dir/2.MegaBLAST" || exit 1
 	if [ "$perform_correction" == "yes" ] && [ -f "${illuminaReads}_1.fastq.gz" ]; then
-		echo -e "SMALT parameters: k=$smalt_kmer, step=$smalt_step, insert_range=$InsertsizeRange"
-		\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" ILRA.runSMALT_ver2.sh \
-			02.assembly.fa "$smalt_kmer" "$smalt_step" "${illuminaReads}_1.fastq.gz" "${illuminaReads}_2.fastq.gz" \
-			first "$InsertsizeRange" "$cores" 6 &> ILRA.runSMALT_ver2.sh_log_out.txt
+		echo -e "Step 2b alignment parameters: aligner=$step2b_aligner, insert_range=$InsertsizeRange, compression_level=$compression_level"
+		\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" ILRA.runAlignment_step2b.sh \
+			02.assembly.fa "${illuminaReads}_1.fastq.gz" "${illuminaReads}_2.fastq.gz" \
+			first "$InsertsizeRange" "$cores" "$compression_level" "$step2b_aligner" &> ILRA.runAlignment_step2b.sh_log_out.txt
 
 		ILRA.findoverlaps_ver3.pl \
 			Blast.merge.blast.length first.bam 02.assembly.fa OUT \
@@ -428,7 +445,7 @@ if [[ "$debug" == "all" || "$debug" == "step4" || "$debug" == "step4i" ]]; then
 				\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" bowtie2-build --threads "$cores" "$in_pil_fa" "genome_iter$i" &>> bowtie_log_out.txt
 				\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" bowtie2 -t -x "genome_iter$i" -p "$cores" -X "$bowtie2_maxins" "${bt2_pilon_extra[@]}" \
 					-1 "${illuminaReads}_1.fastq.gz" -2 "${illuminaReads}_2.fastq.gz" 2>> bowtie_log_out.txt \
-					| samtools sort -l 6 -m 2G -@ "$cores" --write-index -o "ill_reads$i.bam##idx##ill_reads$i.bam.bai" &>> bowtie_log_out.txt
+					| samtools sort -l "$compression_level" -m 2G -@ "$cores" --write-index -o "ill_reads$i.bam##idx##ill_reads$i.bam.bai" &>> bowtie_log_out.txt
 				rm -f "genome_iter$i".*.bt2* 2>/dev/null || true
 				# Fix v1.5.3 Bug #7: pass --threads $cores and --fix $pilon_fix!
 				\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" pilon \
@@ -471,11 +488,11 @@ if [[ "$debug" == "all" || "$debug" == "step5" ]]; then
 			wm_preset="map-pb"
 			[ "$seq_technology" == "ont" ] && wm_preset="map-ont"
 			winnowmap -W "repetitive_k${winnowmap_kmer}.txt" -ax "$wm_preset" -t "$cores" "$step4_fa" "$correctedReads" 2>> mapping_corrected_reads_log_out.txt \
-				| samtools view -@ "$cores" -h -F 260 -F 2048 -o Mapped.corrected.04.sam
+				| samtools view -@ "$cores" -O "bam,level=$compression_level" -F 260 -F 2048 -o Mapped.corrected.04.bam -
 
-			seq_ids=$(awk '!/^@/ {print $3}' Mapped.corrected.04.sam | grep -E "$seqs_circl" | sort -u)
+			seq_ids=$(samtools view -@ "$cores" Mapped.corrected.04.bam | awk '{print $3}' | grep -E "$seqs_circl" | sort -u)
 			for s_id in $seq_ids; do
-				awk -v t="$s_id" '!/^@/ && $3 == t { print ">"$1"\n"$10 }' Mapped.corrected.04.sam >> ForCirc.reads.fasta
+				samtools view -@ "$cores" Mapped.corrected.04.bam | awk -v t="$s_id" '$3 == t { print ">"$1"\n"$10 }' >> ForCirc.reads.fasta
 				samtools faidx "$step4_fa" "$s_id" >> ForCirc.Ref.fasta
 				echo "$s_id" >> List.circular_sequences.fofn
 			done
@@ -534,15 +551,29 @@ if [[ "$debug" == "all" || "$debug" == "step6" ]]; then
 		mkdir -p "$dir/6.Decontamination"; cd "$dir/6.Decontamination" || exit 1; rm -rf ./*
 		_kdb_src="$databases/$kraken2_databases"
 		[[ "$kraken2_databases" == /* ]] && _kdb_src="$kraken2_databases"
-		_kdb_name=$(basename "$_kdb_src")
 
-		if [[ "$kraken2_fast" == "yes" ]]; then
-			cp -ru "$_kdb_src" /dev/shm/
-			\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" kraken2 \
-				--db "/dev/shm/$_kdb_name" --threads "$cores" --confidence "$kraken2_confidence" --memory-mapping \
+		if command -v k2 >/dev/null 2>&1; then
+			echo -e "Running Kraken2 >=2.17.1 via 'k2 classify' (use_daemon=$kraken2_use_daemon, keep_daemon=$kraken2_keep_daemon)..."
+			k2_daemon_flags=()
+			[ "$kraken2_use_daemon" == "yes" ] && k2_daemon_flags=(--use-daemon)
+			k2_conf_flags=()
+			[[ "$kraken2_confidence" != "0" && "$kraken2_confidence" != "0.0" ]] && k2_conf_flags=(--confidence "$kraken2_confidence")
+			if [ "$kraken2_keep_daemon" == "yes" ]; then
+				_k2_env_tmp="${TMPDIR:-/tmp}"
+			else
+				_ilra_k2_tmp=$(mktemp -d "${TMPDIR:-/tmp}/ilra_k2.XXXXXXXX")
+				_k2_env_tmp="$_ilra_k2_tmp"
+			fi
+			TMPDIR="$_k2_env_tmp" \time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" k2 classify \
+				"${k2_daemon_flags[@]}" --db "$_kdb_src" --threads "$cores" "${k2_conf_flags[@]}" \
 				--classified-out classification.txt --unclassified-out classification_unknwn.txt \
 				--report report.txt --output kraken2_output.txt --use-names "$dir/5.Circlator/05.assembly.fa" \
-				1> kraken2_log_out.txt 2> kraken2_log_warnings_errors.txt
+				1> kraken2_log_out.txt 2> kraken2_log_warnings_errors.txt || true
+			if [ "$kraken2_keep_daemon" != "yes" ] && [ -n "$_ilra_k2_tmp" ]; then
+				TMPDIR="$_ilra_k2_tmp" k2 clean --stop-daemon &>/dev/null || true
+				rm -rf "$_ilra_k2_tmp" 2>/dev/null || true
+				_ilra_k2_tmp=""
+			fi
 		else
 			\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" kraken2 \
 				--db "$_kdb_src" --threads "$cores" --confidence "$kraken2_confidence" \
@@ -569,7 +600,7 @@ if [[ "$debug" == "all" || "$debug" == "step6" ]]; then
 			fi
 			echo -e "\n### Excluded contigs by Kraken2 taxonomic decontamination:" >> ../Excluded.contigs.fofn
 			comm -23 <(grep ">" "$dir/5.Circlator/05.assembly.fa" | sort) <(grep ">" 06.assembly.fa | sort) >> ../Excluded.contigs.fofn
-			[ -f classification.txt ] && pigz --best -p "$cores" classification.txt
+			[ -f classification.txt ] && pigz -"$compression_level" -p "$cores" classification.txt
 		fi
 		if [ ! -s 06.assembly.fa ]; then
 			echo -e "WARNING: Kraken2 output empty or failed; bypassing taxonomic removal."
@@ -599,6 +630,11 @@ if [[ "$debug" == "all" || "$debug" == "step6" ]]; then
 			-outfmt "7 qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bitscore" -num_threads "$b_threads" -out {}.contam_in_proks_genbank.out ::: "${arr[@]}" &> blast_contam_proks_log_out.txt
 		cat ./*.fa.contam_in_proks_genbank.out | grep -v "^#" | awk '($3>=98.0 && $4>=50)||($3>=94.0 && $4>=100)||($3>=90.0 && $4>=200)' > contam_in_proks_genbank.out; rm -f ./*.fa.contam_in_proks_genbank.out
 
+		for _vdb in "$databases/adaptors_for_screening_euks.fa" "$databases/adaptors_for_screening_proks.fa"; do
+			if [ -f "$_vdb" ] && [ ! -f "${_vdb}.nhr" ] && [ -w "$(dirname "$_vdb")" ]; then
+				makeblastdb -dbtype nucl -blastdb_version 4 -in "$_vdb" >/dev/null 2>&1 || true
+			fi
+		done
 		\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" parallel --verbose --joblog vecscreen_contam_euks_log_out_2.txt -j "$cores" \
 			vecscreen -d "$databases/adaptors_for_screening_euks.fa" -f3 -i {} -o {}.vecscreen_in_euks_genbank ::: "${arr[@]}" &> vecscreen_contam_euks_log_out.txt
 		cat ./*.fa.vecscreen_in_euks_genbank > vecscreen_in_euks_genbank; rm -f ./*.fa.vecscreen_in_euks_genbank
@@ -861,14 +897,14 @@ if [[ "$debug" == "all" || "$debug" == "step7" || "$quality_step" == "yes" ]]; t
 			meryl count k=19 threads="$cores" output merylDB assembly_ILRA_reduced_comp_ref.fasta &> meryl_count_log_out.txt
 			meryl print greater-than distinct="$winnowmap_distinct" merylDB > repetitive_k19.txt 2> meryl_print_log_out.txt
 			winnowmap -W repetitive_k19.txt -ax asm5 --eqx -t "$cores" ref_reduced_comp_assembly.fasta assembly_ILRA_reduced_comp_ref.fasta 2> winnowmap_log_out.txt \
-				| samtools view -@ "$cores" -h -F 260 -F 2048 -o plotsr_fix.sam
-			# Notice: winnowmap --eqx emits =/X CIGAR directly, avoiding fragile jvarkit samfixcigar.jar dependency while keeping fallback if needed!
-			\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" syri -c plotsr_fix.sam -r ref_reduced_comp_assembly.fasta -q assembly_ILRA_reduced_comp_ref.fasta -F S --nc "$cores" --seed 1 --dir . --prefix plotsr_ &> syri_log_out.txt || true
+				| samtools view -@ "$cores" -O "bam,level=$compression_level" -F 260 -F 2048 -o plotsr_fix.bam -
+			# Notice: winnowmap --eqx emits =/X CIGAR directly and SyRI -F B reads BAM directly (no uncompressed .sam written!)
+			\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" syri -c plotsr_fix.bam -r ref_reduced_comp_assembly.fasta -q assembly_ILRA_reduced_comp_ref.fasta -F B --nc "$cores" --seed 1 --dir . --prefix plotsr_ &> syri_log_out.txt || true
 			if [ -s plotsr_syri.out ]; then
 				printf '#file\tname\ttags\n%s/ref_reduced_comp_assembly.fasta\treference\tlw:1.5\n%s/assembly_ILRA_reduced_comp_ref.fasta\tassembly\tlw:1.5\n' "$PWD" "$PWD" > genomes.txt
 				plotsr --sr plotsr_syri.out --genomes genomes.txt -o plotsr_assembly_reference_plot.pdf &>> syri_log_out.txt || true
 			fi
-			rm -rf merylDB plotsr_fix.sam
+			rm -rf merylDB plotsr_fix.bam
 		fi
 
 		# NGenomeSyn multi-contig synteny
@@ -929,11 +965,11 @@ if [[ "$debug" == "all" || "$debug" == "step7" || "$quality_step" == "yes" ]]; t
 			[ -n "$_m" ] && tap_motifs+=("$_m")
 		done
 		if [[ "$correctedReads" == *.fasta.gz || "$correctedReads" == *.fa.gz ]]; then
-			pigz -p "$cores" -dc "$correctedReads" | seqtk seq -F '#' - | pigz -c -p "$cores" --fast > "$(basename "$correctedReads").fq.gz"
+			pigz -p "$cores" -dc "$correctedReads" | seqtk seq -F '#' - | pigz -c -"$compression_level" -p "$cores" > "$(basename "$correctedReads").fq.gz"
 			weave -a "../../$name.ILRA.fasta" -r "$(basename "$correctedReads").fq.gz" -t "${tap_motifs[@]}" -o out -c "$cores" &> weave_log_out.txt || true
 			rm -f "$(basename "$correctedReads").fq.gz"
 		elif [[ "$correctedReads" == *.fasta || "$correctedReads" == *.fa ]]; then
-			seqtk seq -F '#' "$correctedReads" | pigz -c -p "$cores" --fast > "$(basename "$correctedReads").fq.gz"
+			seqtk seq -F '#' "$correctedReads" | pigz -c -"$compression_level" -p "$cores" > "$(basename "$correctedReads").fq.gz"
 			weave -a "../../$name.ILRA.fasta" -r "$(basename "$correctedReads").fq.gz" -t "${tap_motifs[@]}" -o out -c "$cores" &> weave_log_out.txt || true
 			rm -f "$(basename "$correctedReads").fq.gz"
 		else
@@ -951,9 +987,12 @@ else
 	echo "Step 7 quality assessment skipped (-q no)."
 fi
 
-#### Structured QC Tables, MultiQC (+ AI), Gantt Chart, Provenance & Sphinx Final Report
+#### Structured QC Tables, Excel Export, MultiQC (+ AI), Gantt Chart, QC PDF, IGV & Sphinx Report
 if [ -f "$CURRENT_DIR_SCRIPTS/collect_qc_tables.py" ]; then
 	python3 "$CURRENT_DIR_SCRIPTS/collect_qc_tables.py" --outdir "$dir" --name "$name" --orig-assembly "$assembly" || true
+fi
+if [ "$convert_tables_excel" == "yes" ] && [ -f "$CURRENT_DIR_SCRIPTS/convert_tables_xlsx.py" ]; then
+	python3 "$CURRENT_DIR_SCRIPTS/convert_tables_xlsx.py" --dir "$dir/QC_and_others/tables" || true
 fi
 if [ -s "$dir/provenance/step_times.tsv" ] && [ -f "$CURRENT_DIR_SCRIPTS/R_gantt_chart.R" ]; then
 	Rscript "$CURRENT_DIR_SCRIPTS/R_gantt_chart.R" "$dir/provenance/step_times.tsv" "$dir/QC_and_others/plots/pipeline_gantt_chart" || true
@@ -972,6 +1011,14 @@ if [[ "$quality_step" == "yes" ]]; then
 	if [ -n "${LLM_ENDPOINT:-}" ] && [ "$ai_insights" != "no" ] && [ -f "$CURRENT_DIR_SCRIPTS/llm_insight.py" ]; then
 		python3 "$CURRENT_DIR_SCRIPTS/llm_insight.py" --outdir "$dir" --name "$name" --tasks "$ai_insights" &> "$dir/QC_and_others/ai_insights_log_out.txt" || true
 	fi
+
+	if [ -f "$CURRENT_DIR_SCRIPTS/build_qc_pdf.py" ]; then
+		python3 "$CURRENT_DIR_SCRIPTS/build_qc_pdf.py" --outdir "$dir" --name "$name" --ai-pdf "$ai_qc_pdf" &> "$dir/QC_and_others/qc_pdf_log_out.txt" || true
+	fi
+fi
+
+if [ -f "$CURRENT_DIR_SCRIPTS/build_igv_session.py" ]; then
+	python3 "$CURRENT_DIR_SCRIPTS/build_igv_session.py" --outdir "$dir" --name "$name" --reference "${reference:-}" --gff "${gff_file:-}" || true
 fi
 
 write_provenance
@@ -980,27 +1027,41 @@ if [[ "$quality_step" == "yes" ]] && [ -x "$CURRENT_DIR_SCRIPTS/sphinx_report.sh
 	"$CURRENT_DIR_SCRIPTS/sphinx_report.sh" "$dir" "$name" "$tidy_report_files" &> "$dir/QC_and_others/sphinx_report_log_out.txt" || true
 fi
 
-#### Tidying Alignment & Temporary Files
+#### Tidying Alignment & Temporary Files (BAM -> CRAM, pigz FASTAs at -$compression_level, Relink Report)
 if [ "$tidy_tmp_files" == "yes" ]; then
-	echo -e "\nCompressing alignments to CRAM and intermediate FASTAs with pigz..."
+	echo -e "\nTidying output storage (BAM -> CRAM, pigz level -$compression_level on intermediate FASTA/FASTQ/VCF files)..."
 	if [[ -d "$dir/4.pilon" ]]; then
 		for i in $(seq 1 1 "$number_iterations_icorn"); do
-			[ -f "$dir/4.pilon/ill_reads$i.bam" ] && samtools view -@ "$cores" -T "$dir/3.ABACAS2/03b.assembly.fa" -C -o "$dir/4.pilon/ill_reads$i.bam.cram" "$dir/4.pilon/ill_reads$i.bam"
+			if [ -f "$dir/4.pilon/ill_reads$i.bam" ] && [ -f "$dir/3.ABACAS2/03b.assembly.fa" ]; then
+				samtools view -@ "$cores" -T "$dir/3.ABACAS2/03b.assembly.fa" -C -o "$dir/4.pilon/ill_reads$i.bam.cram" "$dir/4.pilon/ill_reads$i.bam" && \
+					samtools quickcheck "$dir/4.pilon/ill_reads$i.bam.cram" && rm -f "$dir/4.pilon/ill_reads$i.bam" "$dir/4.pilon/ill_reads$i.bam.bai" || true
+			fi
 		done
 	fi
 	step4_fa_tidy=$(find "$dir" -maxdepth 2 -name "04.assembly.fa" | head -1)
-	if [ -f "$dir/5.Circlator/Mapped.corrected.04.sam" ] && [ -n "$step4_fa_tidy" ]; then
-		samtools view -@ "$cores" -T "$step4_fa_tidy" -C -o "$dir/5.Circlator/Mapped.corrected.04.sam.cram" "$dir/5.Circlator/Mapped.corrected.04.sam"
+	if [ -f "$dir/5.Circlator/Mapped.corrected.04.bam" ] && [ -n "$step4_fa_tidy" ]; then
+		samtools view -@ "$cores" -T "$step4_fa_tidy" -C -o "$dir/5.Circlator/Mapped.corrected.04.bam.cram" "$dir/5.Circlator/Mapped.corrected.04.bam" && \
+			samtools quickcheck "$dir/5.Circlator/Mapped.corrected.04.bam.cram" && rm -f "$dir/5.Circlator/Mapped.corrected.04.bam" || true
 	fi
 	if [ -f "$dir/5.Circlator/Out.Circ/01.mapreads.bam" ] && [ -f "$dir/5.Circlator/ForCirc.Ref_2.fasta" ]; then
-		samtools view -@ "$cores" -T "$dir/5.Circlator/ForCirc.Ref_2.fasta" -C -o "$dir/5.Circlator/Out.Circ/01.mapreads.bam.cram" "$dir/5.Circlator/Out.Circ/01.mapreads.bam"
+		samtools view -@ "$cores" -T "$dir/5.Circlator/ForCirc.Ref_2.fasta" -C -o "$dir/5.Circlator/Out.Circ/01.mapreads.bam.cram" "$dir/5.Circlator/Out.Circ/01.mapreads.bam" && \
+			samtools quickcheck "$dir/5.Circlator/Out.Circ/01.mapreads.bam.cram" && rm -f "$dir/5.Circlator/Out.Circ/01.mapreads.bam" || true
 	fi
-	for f_gz in $(find "$dir" -maxdepth 3 -type f \( -name "*.fq" -o -name "*.fastq" -o -name "*.plot" -o -name "*.vcf" -o -name "ICORN2.03b.assembly.fa.*" \) ! -name "*.gz"); do
-		pigz -f -p "$cores" --best "$f_gz" 2>/dev/null || true
-	done
-	find "$dir" -maxdepth 3 -type f \( -name "*.bam" -o -name "*.sam" -o -name "*.nhr" -o -name "*.nin" -o -name "*.nsq" -o -name "*.fai" -o -name "*.bai" \) -delete 2>/dev/null || true
+	rm -f "$dir/input_assembly.fasta"
+	# Gzip intermediate FASTAs, FASTQs, VCFs, and plots inside step folders (sparing root <name>.ILRA.fasta, sphinx_report, and symlinks)
+	while IFS= read -r -d '' f_gz; do
+		pigz -f -"$compression_level" -p "$cores" "$f_gz" 2>/dev/null || true
+	done < <(find "$dir" -mindepth 2 -maxdepth 7 -type f \
+		! -path "$dir/sphinx_report/*" ! -path "$dir/QC_and_others/*" ! -path "$dir/data/*" ! -path "*/busco_results*/*" \
+		\( -name "*.fa" -o -name "*.fasta" -o -name "*.fna" -o -name "*.fq" -o -name "*.fastq" -o -name "*.plot" -o -name "*.vcf" -o -name "ICORN2.03b.assembly.fa.*" \) \
+		! -name "*.gz" -print0)
+	find "$dir" -maxdepth 7 -type f \( -name "*.bam" -o -name "*.sam" -o -name "*.nhr" -o -name "*.nin" -o -name "*.nsq" -o -name "*.ndb" -o -name "*.not" -o -name "*.ntf" -o -name "*.nto" -o -name "*.fai" -o -name "*.bai" -o -name "*.dict" \) -delete 2>/dev/null || true
+	if [ -f "$CURRENT_DIR_SCRIPTS/relink_archived_report.py" ]; then
+		python3 "$CURRENT_DIR_SCRIPTS/relink_archived_report.py" "$dir" || true
+	fi
 fi
 rm -f "$dir/input_assembly.fasta"
+_ilra_cleanup_trap
 
 mkdir -p "$dir/all_logs"
 cd "$dir" || exit 1

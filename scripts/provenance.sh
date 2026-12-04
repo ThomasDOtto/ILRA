@@ -66,11 +66,13 @@ write_provenance() {
 		echo "Report built: $(date '+%Y-%m-%d %H:%M:%S')"
 		echo ""
 		for entry in \
-			"megablast|megablast --help" "blastn|blastn -version" "smalt|smalt version" \
+			"blastn|blastn -version" "makeblastdb|makeblastdb -version" \
+			"bwa-mem3|bwa-mem3 version" "bwa-mem2|bwa-mem2 version" "bwa|bwa" \
 			"bowtie2|bowtie2 --version" "samtools|samtools --version" "bedtools|bedtools --version" \
 			"minimap2|minimap2 --version" "winnowmap|winnowmap --version" "meryl|meryl --version" \
 			"nucmer|nucmer --version" "circlator|circlator version" "pilon|pilon --version" \
-			"kraken2|kraken2 --version" "taxonkit|taxonkit version" "seqkit|seqkit version" \
+			"k2|k2 --version" "kraken2|kraken2 --version" "taxonkit|taxonkit version" \
+			"seqkit|seqkit version" "fastq-dl|fastq-dl --version" \
 			"fastp|fastp --version" "FastQC|fastqc --version" "MultiQC|multiqc --version" \
 			"QUAST|quast.py --version" "BUSCO|busco --version" "SyRI|syri --version" \
 			"plotsr|plotsr --version" "Tapestry|weave -v" "BlobTools|blobtools --version" \

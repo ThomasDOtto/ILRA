@@ -53,10 +53,12 @@ dependencies:
   - yq
   - sphinx>=7.2
   - multiqc>=1.25
+  - matplotlib-base>=3.8
+  - pypdf>=4.0
   - assembly-stats>=1.0.1
   - blast>=2.15
-  - blast-legacy=2.2.26
-  - smalt=0.7.6
+  - bwa-mem3>=0.18.0
+  - bwa-mem2>=2.2.1
   - bowtie2>=2.5.4
   - bwa>=0.7.18
   - samtools>=1.21
@@ -70,6 +72,7 @@ dependencies:
   - seqtk>=1.4
   - fastp>=0.23.4
   - fastqc>=0.12.1
+  - fastq-dl>=2.0.4
   - pyfastaq>=3.17.0
   - fasta-splitter>=0.2.6
   - circlator>=1.5.5
@@ -79,7 +82,7 @@ dependencies:
   - gatk4>=4.4.0.0
   - picard>=2.27.5
   - pilon>=1.24
-  - kraken2>=2.1.3
+  - kraken2>=2.17.1
   - krakentools>=1.2
   - recentrifuge>=1.14
   - taxonkit>=0.18.0
@@ -149,11 +152,20 @@ ENVYAML
     pipeline_repo="{{ ILRA_REPO }}"
     pipeline_ref="{{ ILRA_REF }}"
     if [ ! -f /ILRA/ILRA.sh ]; then
-        git clone --depth 1 --branch "$pipeline_ref" "$pipeline_repo" /ILRA || {
-            git clone "$pipeline_repo" /ILRA && git -C /ILRA checkout "$pipeline_ref"
-        }
+        if printf '%s' "$pipeline_ref" | grep -Eqx '[0-9a-f]{40}'; then
+            pipeline_commit="$pipeline_ref"
+        else
+            pipeline_commit=$(git ls-remote "$pipeline_repo" | awk -v r="$pipeline_ref" '$2 == "refs/tags/" r "^{}" {p = $1} $2 == "refs/tags/" r {t = $1} $2 == "refs/heads/" r {h = $1} END {print (p ? p : (t ? t : h))}')
+        fi
+        if [ -n "$pipeline_commit" ]; then
+            git clone "$pipeline_repo" /ILRA && git -C /ILRA checkout "$pipeline_commit"
+        else
+            git clone --depth 1 --branch "$pipeline_ref" "$pipeline_repo" /ILRA
+            pipeline_commit=$(git -C /ILRA rev-parse HEAD 2>/dev/null || echo "container-build")
+        fi
+    else
+        pipeline_commit=$(git -C /ILRA rev-parse HEAD 2>/dev/null || echo "container-build")
     fi
-    pipeline_commit=$(git -C /ILRA rev-parse HEAD 2>/dev/null || echo "container-build")
     echo "$pipeline_commit" > /ILRA/COMMIT
     echo "$pipeline_ref" > /ILRA/BUILD_REF
     rm -rf /ILRA/.git /ILRA/test_data
