@@ -19,9 +19,9 @@
    - **Patched `zlib` + 64-bit `snp-o-matic` (`findknownsnps`):** Streams `.fastq.gz` natively (**0 GB temp FASTQ disk**, **22% faster**) and eliminates 32-bit `uint` overflow on chromosomes `>61.36 Mbp`.
    - **Kraken2 `>=2.17.1` `k2` Daemon Mode:** Replaces manual `/dev/shm` copying with `k2 classify --use-daemon` and scoped daemon cleanup.
    - **Zero `.sam` Storage & Unified `-cG` Compression (`1`–`9`, default `6`):** Streams directly to BAM/CRAM across all steps, gzips intermediate FASTAs when `-Ti yes` (`tidy_tmp_files`), and relinks HTML report downloads (`relink_archived_report.py`).
-4. **Standalone Read-QC-Only, Interactive Sphinx `final_report.html`, Multi-Page QC PDF & IGV:**
+4. **Standalone Read-QC-Only, Interactive Sphinx `final_report.html`, Multi-Page QC PDF, Self-Contained IGV & ACT:**
    - Evaluates paired Illumina reads and long reads **without ever trimming or modifying input reads**.
-   - Generates a collapsible Sphinx (`sphinxdoc`) `final_report.html` with full-text search, General Index, diagnostic `.. warning::` / `.. note::` callouts, nested drawers, dual TSV + `.xlsx` downloads, `<name>_ILRA_QC_summary.pdf`, and `<name>_igv_session.xml`.
+   - Generates a collapsible Sphinx (`sphinxdoc`) `final_report.html` with full-text search, General Index, diagnostic `.. warning::` / `.. note::` callouts, nested drawers, dual TSV + `.xlsx` downloads, `<name>_ILRA_QC_summary.pdf`, **self-contained offline `<name>_IGV_viewer.html`** (`igv-reports`, plus `<name>_igv_session.xml` and `igvShinyApp.R`), and **self-contained offline `<name>_ACT_viewer.html`** (plus `3.ABACAS2/launch_ACT.sh` for Sanger `artemis`/`act`).
 5. **Optional OpenAI-Compatible AI Insights & Commented QC PDF:**
    - Supports any `/v1/chat/completions` server (Ollama, vLLM, llama.cpp, OpenAI) via `-Lep` and `-Lm`, injecting inline `🤖` Sphinx insights, MultiQC summaries, and landscape AI commentary slides (`<name>_ILRA_QC_commented.pdf`) while redacting endpoints and API keys from all outputs.
 6. **Apptainer-First Deployment (+ Single-Env Conda Fallback):**
@@ -44,7 +44,7 @@ bash external_software/ILRA/ILRA_installation.sh
 source external_software/ILRA/path_to_source
 ```
 
-*(External Kraken2 and NCBI FCS BLAST databases for `-m taxon|blast|both` remain external and are passed via `-D /path/to/databases`.)*
+*(External Kraken2 and NCBI FCS BLAST databases for `-m taxon|blast|both` are staged directly from Ben Langmead's AWS `k2` index suite and NCBI FTP via `bash scripts/download_databases.sh -D /path/to/databases --preset pluspfp_16gb` and passed via `-D /path/to/databases`.)*
 
 ---
 

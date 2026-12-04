@@ -75,6 +75,14 @@ if [[ "$mode" == "taxon" || "$mode" == "both" ]]; then
 	dry_file "NCBI taxdump nodes.dmp" "$databases/taxdump/nodes.dmp"
 	_kdb="$databases/$kraken2_databases"
 	[[ "$kraken2_databases" == /* ]] && _kdb="$kraken2_databases"
+	if [ ! -f "$_kdb/hash.k2d" ] && [ "$kraken2_databases" == "k2_pluspfp" ]; then
+		for _alt_kdb in k2_pluspfp_16gb k2_pluspf k2_eupathdb48 k2_core_nt standard_eupathdb_48_kraken2_db; do
+			if [ -f "$databases/$_alt_kdb/hash.k2d" ]; then
+				_kdb="$databases/$_alt_kdb"
+				break
+			fi
+		done
+	fi
 	dry_file "Kraken2 hash.k2d" "$_kdb/hash.k2d"
 fi
 if [[ "$mode" == "blast" || "$mode" == "both" ]]; then
@@ -131,7 +139,7 @@ if [ "$quality_assessment" == "yes" ]; then
 	[ -n "$illumina_reads" ] && dry_tool fastqc
 	[ -n "$reference" ] && dry_tool syri plotsr
 	[ -n "$corrected_reads" ] && dry_tool_opt weave
-	dry_tool_opt fastp multiqc sphinx-build blobtools taxonkit
+	dry_tool_opt fastp multiqc sphinx-build blobtools taxonkit create_report act
 fi
 
 echo -e "\nExecution Plan Summary:"

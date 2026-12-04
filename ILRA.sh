@@ -48,6 +48,7 @@ if [ -n "$correctedReads" ] && [ "${corrected_reads_is_acc:-0}" -eq 0 ] && [ ! -
 fi
 
 ##### Signal Trap for Scoped Kraken2 Daemon Cleanup
+export ILRA_THREADS="$cores"
 _ilra_k2_tmp=""
 _ilra_cleanup_trap() {
 	if [ -n "$_ilra_k2_tmp" ] && [ -d "$_ilra_k2_tmp" ]; then
@@ -82,9 +83,19 @@ if [[ "$mode" == "blast" || "$mode" == "taxon" || "$mode" == "both" ]]; then
 	if [[ "$mode" == "taxon" || "$mode" == "both" ]]; then
 		_kdb_path="$databases/$kraken2_databases"
 		[[ "$kraken2_databases" == /* ]] && _kdb_path="$kraken2_databases"
+		if [[ ! -f "$_kdb_path/hash.k2d" ]] && [[ "$kraken2_databases" == "k2_pluspfp" ]]; then
+			for _alt_kdb in k2_pluspfp_16gb k2_pluspf k2_eupathdb48 k2_core_nt standard_eupathdb_48_kraken2_db; do
+				if [ -f "$databases/$_alt_kdb/hash.k2d" ]; then
+					kraken2_databases="$_alt_kdb"
+					_kdb_path="$databases/$_alt_kdb"
+					break
+				fi
+			done
+		fi
 		if [[ ! -f "$databases/taxdump/names.dmp" ]] || [[ ! -f "$databases/taxdump/nodes.dmp" ]] || [[ ! -f "$_kdb_path/hash.k2d" ]]; then
 			echo -e "\nERROR: Missing Kraken2 or NCBI taxdump databases in $databases (expected taxdump/{names,nodes}.dmp and $_kdb_path/hash.k2d)."
-			echo -e "Run with '-m light' to skip Step 6 decontamination, or see README / ILRA.sh -dry for database setup instructions."
+			echo -e "Stage official Langmead AWS k2 + NCBI databases with: bash $CURRENT_DIR_SCRIPTS/download_databases.sh -D \"$databases\" --preset pluspfp_16gb"
+			echo -e "(Catalog: https://benlangmead.github.io/aws-indexes/k2 | or run with '-m light' to skip Step 6 decontamination)."
 			exit 1
 		fi
 	fi
@@ -349,8 +360,10 @@ if [[ "$debug" == "all" || "$debug" == "step3" ]]; then
 		fi
 
 		echo -e "\n### Contigs mapped to the reference (reordered into pseudochromosomes by ABACAS2):" >> ../Excluded.contigs.fofn
+		mkdir -p act_tiling
 		for gff_i in ./*.contigs.gff; do
 			[ -f "$gff_i" ] || continue
+			cp -f "$gff_i" act_tiling/ 2>/dev/null || true
 			base_i=$(basename "$gff_i")
 			echo "# $(echo "$base_i" | sed 's/^[^.]*\.\([^.]*\)\..*/\1/'):" >> ../Excluded.contigs.fofn
 			grep contig "$gff_i" | awk '{ print $9 }' | sed 's/^[^"]*"\([^"]*\)".*/\1/; s/.*=//' >> ../Excluded.contigs.fofn
@@ -490,12 +503,20 @@ if [[ "$debug" == "all" || "$debug" == "step5" ]]; then
 			winnowmap -W "repetitive_k${winnowmap_kmer}.txt" -ax "$wm_preset" -t "$cores" "$step4_fa" "$correctedReads" 2>> mapping_corrected_reads_log_out.txt \
 				| samtools view -@ "$cores" -O "bam,level=$compression_level" -F 260 -F 2048 -o Mapped.corrected.04.bam -
 
-			seq_ids=$(samtools view -@ "$cores" Mapped.corrected.04.bam | awk '{print $3}' | grep -E "$seqs_circl" | sort -u)
-			for s_id in $seq_ids; do
-				samtools view -@ "$cores" Mapped.corrected.04.bam | awk -v t="$s_id" '$3 == t { print ">"$1"\n"$10 }' >> ForCirc.reads.fasta
-				samtools faidx "$step4_fa" "$s_id" >> ForCirc.Ref.fasta
-				echo "$s_id" >> List.circular_sequences.fofn
-			done
+			# Single-pass multithreaded BAM scan extracting all organelle reads & matched contig IDs simultaneously
+			rm -f ForCirc.reads.fasta ForCirc.Ref.fasta List.circular_sequences.fofn .circ_seen_ids.tmp
+			samtools view -@ "$cores" Mapped.corrected.04.bam \
+				| awk -v pat="$seqs_circl" -v idfile=".circ_seen_ids.tmp" '
+					$3 ~ pat {
+						print ">"$1"\n"$10
+						if (!seen[$3]++) print $3 > idfile
+					}
+				' > ForCirc.reads.fasta
+			if [ -s .circ_seen_ids.tmp ]; then
+				sort -u .circ_seen_ids.tmp > List.circular_sequences.fofn
+				samtools faidx "$step4_fa" $(cat List.circular_sequences.fofn) > ForCirc.Ref.fasta
+			fi
+			rm -f .circ_seen_ids.tmp
 			awk 'BEGIN {RS = ">"; FS = "\n"; ORS = ""} {if ($2) print ">"$0}' ForCirc.reads.fasta > ForCirc.reads_2.fasta
 			awk 'BEGIN {RS = ">"; FS = "\n"; ORS = ""} {if ($2) print ">"$0}' ForCirc.Ref.fasta > ForCirc.Ref_2.fasta
 
@@ -839,9 +860,8 @@ if [[ "$debug" == "all" || "$debug" == "step7" || "$quality_step" == "yes" ]]; t
 		fi
 	fi
 	\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" "${quast_cmd[@]}" &> quast.py_log_out.txt
-	[ -n "$tmp_quast_lr" ] && rm -f "$tmp_quast_lr"
 
-	# BUSCO (pre-ILRA and post-ILRA; explicit predictor support + Bug #3 fix!)
+	# BUSCO (pre-ILRA and post-ILRA; explicit predictor support + concurrent run when lineage is local)
 	echo -e "\nRunning BUSCO (predictor=$busco_predictor, lineage=${quality_step_busco_db:-auto})..."
 	busco_help_txt=$(busco --help 2>&1 || true)
 	busco_pred_flags=()
@@ -858,11 +878,24 @@ if [[ "$debug" == "all" || "$debug" == "step7" || "$quality_step" == "yes" ]]; t
 	pre_label="$(basename "$assembly" | sed -E 's/\.(fasta|fa|fna).*//')_preILRA"
 	if [ -n "$quality_step_busco_db" ]; then
 		busco_dl_flags=(--download_path "$dir/7.Stats/busco_results/downloads")
-		[ -d "$quality_step_busco_db" ] && busco_dl_flags=(--offline)
-		\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "../$name.ILRA.fasta" -o "$name" -m genome -f -c "$cores" \
-			--lineage_dataset "$quality_step_busco_db" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" "${busco_dl_flags[@]}" &> busco_log_out.txt
-		\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "$assembly" -o "$pre_label" -m genome -f -c "$cores" \
-			--lineage_dataset "$quality_step_busco_db" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" "${busco_dl_flags[@]}" &>> busco_log_out.txt
+		if [ -d "$quality_step_busco_db" ] && [ "$cores" -ge 8 ]; then
+			busco_dl_flags=(--offline)
+			half_busco=$(( cores / 2 ))
+			\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "../$name.ILRA.fasta" -o "$name" -m genome -f -c "$half_busco" \
+				--lineage_dataset "$quality_step_busco_db" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" "${busco_dl_flags[@]}" &> busco_post.log &
+			bp1=$!
+			\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "$assembly" -o "$pre_label" -m genome -f -c "$half_busco" \
+				--lineage_dataset "$quality_step_busco_db" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" "${busco_dl_flags[@]}" &> busco_pre.log &
+			bp2=$!
+			wait "$bp1" "$bp2" || true
+			cat busco_post.log busco_pre.log > busco_log_out.txt && rm -f busco_post.log busco_pre.log
+		else
+			[ -d "$quality_step_busco_db" ] && busco_dl_flags=(--offline)
+			\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "../$name.ILRA.fasta" -o "$name" -m genome -f -c "$cores" \
+				--lineage_dataset "$quality_step_busco_db" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" "${busco_dl_flags[@]}" &> busco_log_out.txt
+			\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "$assembly" -o "$pre_label" -m genome -f -c "$cores" \
+				--lineage_dataset "$quality_step_busco_db" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" "${busco_dl_flags[@]}" &>> busco_log_out.txt
+		fi
 	else
 		if [ "$top_level" = "E" ]; then
 			auto_flag="--auto-lineage-euk"
@@ -941,8 +974,11 @@ if [[ "$debug" == "all" || "$debug" == "step7" || "$quality_step" == "yes" ]]; t
 
 	# Assembly metric JSONs & BlobTools snail plot
 	mkdir -p "$dir/7.Stats/asm2stats_results"; cd "$dir/7.Stats/asm2stats_results" || exit 1
-	asm2stats.pl "../../$name.ILRA.fasta" > output.json
-	asm2stats.minmaxgc.pl "../../$name.ILRA.fasta" > output.minmaxgc.json
+	asm2stats.pl "../../$name.ILRA.fasta" > output.json &
+	_a1=$!
+	asm2stats.minmaxgc.pl "../../$name.ILRA.fasta" > output.minmaxgc.json &
+	_a2=$!
+	wait "$_a1" "$_a2" || true
 
 	if command -v blobtools >/dev/null 2>&1; then
 		mkdir -p "$dir/7.Stats/blobdir_results"; cd "$dir/7.Stats/blobdir_results" || exit 1
@@ -956,7 +992,7 @@ if [[ "$debug" == "all" || "$debug" == "step7" || "$quality_step" == "yes" ]]; t
 		[ -f "$PWD/meta.json" ] && blobtools view --plot --view snail "$PWD" &>> blobtools.log || true
 	fi
 
-	# Tapestry telomere & long-read coverage viewer
+	# Tapestry telomere & long-read coverage viewer (reuses converted tmp_quast_lr if already created)
 	if [ -n "$correctedReads" ] && command -v weave >/dev/null 2>&1; then
 		mkdir -p "$dir/7.Stats/tapestry_results"; cd "$dir/7.Stats/tapestry_results" || exit 1
 		IFS=',' read -r -a tap_extra <<< "$tapestry_extra_motifs"
@@ -964,7 +1000,9 @@ if [[ "$debug" == "all" || "$debug" == "step7" || "$quality_step" == "yes" ]]; t
 		for _m in "${tap_extra[@]}" "$telomere_seq_1" "$telomere_seq_2"; do
 			[ -n "$_m" ] && tap_motifs+=("$_m")
 		done
-		if [[ "$correctedReads" == *.fasta.gz || "$correctedReads" == *.fa.gz ]]; then
+		if [ -n "$tmp_quast_lr" ] && [ -s "$tmp_quast_lr" ]; then
+			weave -a "../../$name.ILRA.fasta" -r "$tmp_quast_lr" -t "${tap_motifs[@]}" -o out -c "$cores" &> weave_log_out.txt || true
+		elif [[ "$correctedReads" == *.fasta.gz || "$correctedReads" == *.fa.gz ]]; then
 			pigz -p "$cores" -dc "$correctedReads" | seqtk seq -F '#' - | pigz -c -"$compression_level" -p "$cores" > "$(basename "$correctedReads").fq.gz"
 			weave -a "../../$name.ILRA.fasta" -r "$(basename "$correctedReads").fq.gz" -t "${tap_motifs[@]}" -o out -c "$cores" &> weave_log_out.txt || true
 			rm -f "$(basename "$correctedReads").fq.gz"
@@ -979,6 +1017,7 @@ if [[ "$debug" == "all" || "$debug" == "step7" || "$quality_step" == "yes" ]]; t
 			find out -maxdepth 1 -type f ! -name "*.tsv" ! -name "*.html" -delete 2>/dev/null || true
 		fi
 	fi
+	[ -n "$tmp_quast_lr" ] && rm -f "$tmp_quast_lr"
 
 	time2=$(date +%s)
 	record_step_time "Step 7" "Assembly QC, BUSCO, QUAST & Synteny" "$time1" "$time2" "completed"
@@ -1017,6 +1056,10 @@ if [[ "$quality_step" == "yes" ]]; then
 	fi
 fi
 
+if [ -f "$CURRENT_DIR_SCRIPTS/build_act_viewer.py" ]; then
+	python3 "$CURRENT_DIR_SCRIPTS/build_act_viewer.py" --outdir "$dir" --name "$name" --reference "${reference:-}" --gff "${gff_file:-}" || true
+fi
+
 if [ -f "$CURRENT_DIR_SCRIPTS/build_igv_session.py" ]; then
 	python3 "$CURRENT_DIR_SCRIPTS/build_igv_session.py" --outdir "$dir" --name "$name" --reference "${reference:-}" --gff "${gff_file:-}" || true
 fi
@@ -1053,7 +1096,7 @@ if [ "$tidy_tmp_files" == "yes" ]; then
 		pigz -f -"$compression_level" -p "$cores" "$f_gz" 2>/dev/null || true
 	done < <(find "$dir" -mindepth 2 -maxdepth 7 -type f \
 		! -path "$dir/sphinx_report/*" ! -path "$dir/QC_and_others/*" ! -path "$dir/data/*" ! -path "*/busco_results*/*" \
-		\( -name "*.fa" -o -name "*.fasta" -o -name "*.fna" -o -name "*.fq" -o -name "*.fastq" -o -name "*.plot" -o -name "*.vcf" -o -name "ICORN2.03b.assembly.fa.*" \) \
+		\( -name "*.fa" -o -name "*.fasta" -o -name "*.fna" -o -name "*.fq" -o -name "*.fastq" -o -name "*.plot" -o -name "*.vcf" -o -name "*.blast" -o -name "ICORN2.03b.assembly.fa.*" \) \
 		! -name "*.gz" -print0)
 	find "$dir" -maxdepth 7 -type f \( -name "*.bam" -o -name "*.sam" -o -name "*.nhr" -o -name "*.nin" -o -name "*.nsq" -o -name "*.ndb" -o -name "*.not" -o -name "*.ntf" -o -name "*.nto" -o -name "*.fai" -o -name "*.bai" -o -name "*.dict" \) -delete 2>/dev/null || true
 	if [ -f "$CURRENT_DIR_SCRIPTS/relink_archived_report.py" ]; then

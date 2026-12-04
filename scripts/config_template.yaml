@@ -82,7 +82,7 @@ circlator_min_id: 95                   # Circlator merge --merge_min_id percent 
 circlator_min_len: 500                 # Circlator merge --merge_min_length nucmer hit threshold in bp (default 500)
 
 # === Step 6: Taxonomic & Foreign Contamination Screening (Kraken2 k2 Daemon / NCBI FCS) ===
-kraken2_databases: "standard_eupathdb_48_kraken2_db"  # Kraken2 database folder name inside 'databases' (or absolute path)
+kraken2_databases: "k2_pluspfp"        # Kraken2 DB folder inside 'databases' or absolute path (see scripts/download_databases.sh & https://benlangmead.github.io/aws-indexes/k2)
 kraken2_use_daemon: "yes"              # Use Kraken2 >=2.17.1 'k2 classify --use-daemon' to keep index in RAM without /dev/shm copies ('yes' or 'no')
 kraken2_keep_daemon: "no"              # Keep the background k2 daemon running after Step 6 for subsequent runs on the same node ('yes' or 'no')
 kraken2_confidence: "0.0"              # Kraken2 --confidence threshold in [0.0, 1.0] (default '0.0')

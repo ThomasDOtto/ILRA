@@ -122,6 +122,8 @@ def discover_links(outdir, name):
         check_add("Reads_QC", f"FastQC Report ({os.path.basename(fq_html)})", rel)
     check_add("Step1", "Step 1 Contig Length Distribution Plot (PDF)", "1.Filtering/Contig_length_distribution.pdf")
     check_add("Step1", "Step 1 Post-Filter Length Distribution Plot (PDF)", "1.Filtering/Contig_length_distribution_after_filtering.pdf")
+    check_add("Step3", f"Self-Contained ACT Synteny & Tiling Viewer ({name}_ACT_viewer.html)", f"QC_and_others/{name}_ACT_viewer.html")
+    check_add("Step3", "Sanger ACT CLI Launcher (3.ABACAS2/launch_ACT.sh)", "3.ABACAS2/launch_ACT.sh")
     check_add("Step3", "Unplaced ABACAS2 Contigs (unplaced_abacasBin.fna)", "3.ABACAS2/unplaced_abacasBin.fna")
     check_add("Step6", "Recentrifuge Taxonomic Contamination Interactive Chart", "6.Decontamination/recentrifuge_contamination_report.html")
     check_add("QUAST", "QUAST Pre- vs. Post-ILRA HTML Report", "7.Stats/quast_results/latest/report.html")
@@ -141,7 +143,11 @@ def discover_links(outdir, name):
         rel = os.path.relpath(tap_h, outdir).replace(os.sep, "/")
         if os.path.basename(tap_h) != "report.html":
             check_add("Tapestry", f"Tapestry Interactive View ({os.path.basename(tap_h)})", rel)
-    check_add("IGV", f"Pre-Configured IGV Session ({name}_igv_session.xml)", f"QC_and_others/{name}_igv_session.xml")
+    check_add("IGV", f"Self-Contained Offline IGV Genome Browser ({name}_IGV_viewer.html)", f"QC_and_others/{name}_IGV_viewer.html")
+    check_add("IGV", f"Self-Contained Offline ACT Synteny & Tiling Viewer ({name}_ACT_viewer.html)", f"QC_and_others/{name}_ACT_viewer.html")
+    check_add("IGV", f"Pre-Configured IGV Desktop Session ({name}_igv_session.xml)", f"QC_and_others/{name}_igv_session.xml")
+    check_add("IGV", "Pre-Configured R/Shiny IGV App (igvShinyApp.R)", "QC_and_others/igvShinyApp.R")
+    check_add("IGV", "Sanger ACT Desktop CLI Launcher (3.ABACAS2/launch_ACT.sh)", "3.ABACAS2/launch_ACT.sh")
     check_add("Timing", "Pipeline Execution Gantt Chart (PDF)", "QC_and_others/plots/pipeline_gantt_chart.pdf")
     check_add("Provenance", "Effective Run Parameters YAML (Redacted)", "provenance/run_parameters_latest.yaml")
     check_add("Provenance", "Python Package Environment Freeze", "provenance/python_packages.txt")
@@ -336,16 +342,16 @@ def build_sections(outdir, name):
         "ai_html": "",
     })
 
-    # 7. Genome Browser Visualization (IGV)
+    # 7. Interactive Genome & Synteny Browsers (IGV & ACT)
     igv_links = links_by_cat({"IGV"}) + [
         ("Open IGV Web App (igv.org/app)", "https://igv.org/app/"),
         ("Download IGV Desktop (igv.org/doc/desktop)", "https://igv.org/doc/desktop/"),
     ]
     sections.append({
         "id": "igv-browser",
-        "index_term": "IGV; Genome browser",
-        "title": "7. Genome Browser Visualization (IGV)",
-        "intro": "Inspect the finished assembly, ABACAS2 contig joins/N-gaps, and variant polishing tracks in the Integrative Genomics Viewer (IGV) using the pre-configured session XML or IGV Web.",
+        "index_term": "IGV; ACT; Artemis Comparison Tool; Genome browser",
+        "title": "7. Interactive Genome & Synteny Browsers (Self-Contained IGV & ACT)",
+        "intro": "Inspect sequence-level audit loci, placed contigs, N-gaps, and polished variants directly offline in the self-contained IGV HTML viewer, or inspect reference-vs-assembly BLAST+ synteny ribbons and scaffold tiling in the self-contained ACT HTML viewer (plus Desktop IGV XML, igvShinyApp.R, and Sanger ACT launcher).",
         "alerts": [],
         "tables": [],
         "drawers": [],

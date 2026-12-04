@@ -51,6 +51,8 @@ dependencies:
   - syri>=1.7.0
   - plotsr>=1.1.1
   - tapestry>=1.0.0
+  - artemis>=18.2.0
+  - igv-reports>=1.16.0
   - r-base>=4.3
   - r-ggplot2
   - r-scales

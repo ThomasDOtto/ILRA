@@ -103,7 +103,7 @@ close(LOG);
 
 open(my $afh, ">", $auditfile) or die "problem writing $auditfile: $!";
 print $afh "metric\tvalue\tdescription\n";
-printf $afh "genome_mean_illumina_depth\t%.2f\tWhole-assembly mean short-read depth from SMALT alignment\n", $genome_mean_cov;
+printf $afh "genome_mean_illumina_depth\t%.2f\tWhole-assembly mean short-read depth from Step 2b alignment\n", $genome_mean_cov;
 print $afh "raw_megablast_candidate_hits\t$raw_blast_rows\tSelf-MegaBLAST inter-contig hits passing identity and length cutoffs\n";
 print $afh "not_covered_contigs\t$size_notcov\tContigs with mean depth <= notcovered_ratio ($notcov_ratio) * genome mean\n";
 print $afh "contained_before_coverage\t$cnt_before_cov\tContained contigs within contained_end_deviation ($contained_dev bp)\n";
@@ -120,7 +120,11 @@ exit 0;
 
 sub loadCoverageStreaming {
     my ($bam, $needed) = @_;
-    open(my $F, "-|", "bedtools", "genomecov", "-d", "-ibam", $bam) or die "Problem to open bam file $bam: $!\n";
+    my $threads = $ENV{ILRA_THREADS} // 8;
+    $threads = 8 unless $threads =~ /^\d+$/ && $threads >= 1;
+    my $q_bam = quotemeta($bam);
+    open(my $F, "-|", "samtools view -\@ $threads -u $q_bam | bedtools genomecov -bga -ibam stdin")
+      or die "Problem streaming coverage from bam file $bam: $!\n";
     my (%cov, %csum, %ccnt);
     my $tot_sum = 0;
     my $tot_cnt = 0;
@@ -129,7 +133,9 @@ sub loadCoverageStreaming {
     my $iv_idx = 0;
     while (<$F>) {
         chomp;
-        my ($chr, $pos, $depth) = split(/\t/);
+        my ($chr, $start0, $end0, $depth) = split(/\t/);
+        my $run_len = $end0 - $start0;
+        next if $run_len <= 0;
         if ($chr ne $cur_chr) {
             $cur_chr = $chr;
             $csum{$chr} //= 0;
@@ -137,16 +143,24 @@ sub loadCoverageStreaming {
             $ivs = $needed->{$chr};
             $iv_idx = 0;
         }
-        $csum{$chr} += $depth;
-        $ccnt{$chr}++;
-        $tot_sum += $depth;
-        $tot_cnt++;
-        if ($ivs) {
-            while ($iv_idx < @$ivs && $pos > $ivs->[$iv_idx][1]) {
+        $csum{$chr} += $depth * $run_len;
+        $ccnt{$chr} += $run_len;
+        $tot_sum += $depth * $run_len;
+        $tot_cnt += $run_len;
+        if ($ivs && $depth != 0) {
+            my $s1 = $start0 + 1;
+            my $e1 = $end0;
+            while ($iv_idx < @$ivs && $s1 > $ivs->[$iv_idx][1]) {
                 $iv_idx++;
             }
-            if ($iv_idx < @$ivs && $pos >= $ivs->[$iv_idx][0]) {
-                $cov{$chr}{$pos} = $depth;
+            my $k = $iv_idx;
+            while ($k < @$ivs && $ivs->[$k][0] <= $e1) {
+                my $ov_s = ($s1 > $ivs->[$k][0]) ? $s1 : $ivs->[$k][0];
+                my $ov_e = ($e1 < $ivs->[$k][1]) ? $e1 : $ivs->[$k][1];
+                for (my $p = $ov_s; $p <= $ov_e; $p++) {
+                    $cov{$chr}{$p} = $depth;
+                }
+                $k++;
             }
         }
     }

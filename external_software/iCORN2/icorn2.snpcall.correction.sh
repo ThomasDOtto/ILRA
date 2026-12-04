@@ -30,25 +30,34 @@ fi
 xms_part=$(( xmx_part < 5 ? 1 : 5 ))
 java_memory_reorder_sam="${xmx_part}g"
 
-echo -e "\nReadjusting java memory options for ReorderSam: -Xms${xms_part}g -Xmx$java_memory_reorder_sam\n"
-export _JAVA_OPTIONS="-Xms${xms_part}g -Xmx$java_memory_reorder_sam"
-
-if [ -f "$ICORN2_HOME/picard.jar" ]; then
-	java -XX:-UseParallelGC -XX:ParallelGCThreads="$cores" -Djava.io.tmpdir="$TMPDIR" -jar "$ICORN2_HOME/picard.jar" \
-		ReorderSam -INPUT "$output_folder/out.sorted.markdup.bam" -OUTPUT "$output_folder/$genome.bam" \
-		-SEQUENCE_DICTIONARY "${genome%.*}.dict" -REFERENCE_SEQUENCE "$genome" -S true -VERBOSITY WARNING \
-		-COMPRESSION_LEVEL "${ICORN2_COMPRESSION_LEVEL:-6}" -CREATE_INDEX true -TMP_DIR "$TMPDIR"
-elif [ -n "${PICARD_JAR:-}" ] && [ -f "$PICARD_JAR" ]; then
-	java -XX:-UseParallelGC -XX:ParallelGCThreads="$cores" -Djava.io.tmpdir="$TMPDIR" -jar "$PICARD_JAR" \
-		ReorderSam -INPUT "$output_folder/out.sorted.markdup.bam" -OUTPUT "$output_folder/$genome.bam" \
-		-SEQUENCE_DICTIONARY "${genome%.*}.dict" -REFERENCE_SEQUENCE "$genome" -S true -VERBOSITY WARNING \
-		-COMPRESSION_LEVEL "${ICORN2_COMPRESSION_LEVEL:-6}" -CREATE_INDEX true -TMP_DIR "$TMPDIR"
-else
-	picard -XX:-UseParallelGC -XX:ParallelGCThreads="$cores" -Djava.io.tmpdir="$TMPDIR" \
-		ReorderSam -INPUT "$output_folder/out.sorted.markdup.bam" -OUTPUT "$output_folder/$genome.bam" \
-		-SEQUENCE_DICTIONARY "${genome%.*}.dict" -REFERENCE_SEQUENCE "$genome" -S true -VERBOSITY WARNING \
-		-COMPRESSION_LEVEL "${ICORN2_COMPRESSION_LEVEL:-6}" -CREATE_INDEX true -TMP_DIR "$TMPDIR"
-fi
+echo -e "\nExtracting indexed BAM slice for $genome via multithreaded samtools (replaces full-BAM Picard ReorderSam scan)...\n"
+mapfile -t _target_ctgs < <(cut -f1 "$genome.fai")
+{
+	samtools view -H "$output_folder/out.sorted.markdup.bam" | awk -v fai="$genome.fai" '
+		BEGIN {
+			while ((getline line < fai) > 0) {
+				split(line, f, "\t")
+				if (f[1] != "") keep[f[1]] = 1
+			}
+			close(fai)
+		}
+		/^@SQ/ {
+			for (i = 2; i <= NF; i++) {
+				if ($i ~ /^SN:/) {
+					sn = substr($i, 4)
+					if (sn in keep) print $0
+					break
+				}
+			}
+			next
+		}
+		{ print $0 }
+	'
+	samtools view -@ "$cores" "$output_folder/out.sorted.markdup.bam" "${_target_ctgs[@]}"
+} | samtools view -@ "$cores" -O "bam,level=${ICORN2_COMPRESSION_LEVEL:-6}" --write-index \
+	-o "$output_folder/$genome.bam##idx##$output_folder/$genome.bam.bai" -
+ln -sf "$genome.bam.bai" "$output_folder/${genome%.*}.bai"
+ln -sf "$genome.bam.bai" "$output_folder/${genome}.bai"
 
 xms_full=$(( java_memory_num < 5 ? 1 : 5 ))
 export _JAVA_OPTIONS="-Xms${xms_full}g -Xmx$java_memory"

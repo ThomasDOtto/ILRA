@@ -110,7 +110,7 @@ Usage: ILRA.sh [-options config.yaml] [options]
 
   #### Step 6 — Decontamination (Kraken2 k2 Daemon / NCBI FCS):
   -k   | -Kraken2_databases | -kraken2_databases <name>
-                                        Kraken2 DB folder inside -D (default: 'standard_eupathdb_48_kraken2_db')
+                                        Kraken2 DB folder inside -D or absolute path (default: 'k2_pluspfp'; see scripts/download_databases.sh)
   -Kd  | -kraken2_use_daemon <yes|no>   Use Kraken2 >=2.17.1 'k2 classify --use-daemon' ('yes' default)
   -Kkd | -kraken2_keep_daemon <yes|no>  Leave k2 daemon resident in RAM after Step 6 for subsequent runs ('no' default)
   -K   | -Kraken2_fast_mode | -kraken2_fast_mode <yes|no>
@@ -386,7 +386,7 @@ fi
 : "${circlator_min_id:=95}"
 : "${circlator_min_len:=500}"
 
-: "${kraken2_databases:=standard_eupathdb_48_kraken2_db}"
+: "${kraken2_databases:=k2_pluspfp}"
 : "${kraken2_use_daemon:=yes}"
 : "${kraken2_keep_daemon:=no}"
 : "${kraken2_fast_mode:=no}"

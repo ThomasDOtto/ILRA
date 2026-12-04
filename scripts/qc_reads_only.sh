@@ -102,7 +102,11 @@ if [ "${#lr_files[@]}" -gt 0 ] && command -v seqkit >/dev/null 2>&1; then
 
 	# Sample up to 200k long reads for fast length & GC distribution plots
 	primary_lr="${lr_files[0]}"
-	seqkit fx2tab -n -l -g -q "$primary_lr" 2>/dev/null | head -n 200000 | awk -F'\t' '{print $2"\t"$3"\t"$4}' > "$out_dir/0.Read_QC/long_reads_len_gc_q.tsv" || true
+	if [[ "$primary_lr" == *.gz ]] && command -v pigz >/dev/null 2>&1; then
+		pigz -dc -p "$cores" "$primary_lr" 2>/dev/null | seqkit fx2tab -j "$cores" -n -l -g -q 2>/dev/null | head -n 200000 | awk -F'\t' '{print $2"\t"$3"\t"$4}' > "$out_dir/0.Read_QC/long_reads_len_gc_q.tsv" || true
+	else
+		seqkit fx2tab -j "$cores" -n -l -g -q "$primary_lr" 2>/dev/null | head -n 200000 | awk -F'\t' '{print $2"\t"$3"\t"$4}' > "$out_dir/0.Read_QC/long_reads_len_gc_q.tsv" || true
+	fi
 	if [ -s "$out_dir/0.Read_QC/long_reads_len_gc_q.tsv" ] && command -v Rscript >/dev/null 2>&1; then
 		Rscript - "$out_dir/0.Read_QC/long_reads_len_gc_q.tsv" "$out_dir/QC_and_others/plots/long_reads_qc_distributions" "$(basename "$primary_lr")" <<'RSCRIPT' || true
 args <- commandArgs(trailingOnly = TRUE)

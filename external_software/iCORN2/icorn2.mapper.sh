@@ -43,11 +43,9 @@ bt2_extra_str="${BOWTIE2_EXTRA_ARGS:---very-sensitive -N 1 -L 31 --rdg 5,2}"
 read -r -a bt2_extra <<< "$bt2_extra_str"
 echo -e "\nCalling Bowtie2 (-X $insertSize ${bt2_extra[*]})..."
 bowtie2-build --threads "$cores" "$genome" "$output_folder/$genome" &> "$resultname/bowtiebuild.log_out.txt"
-bowtie2 -t -x "$output_folder/$genome" -p "$cores" -X "$insertSize" "${bt2_extra[@]}" \
+bowtie2 -t -x "$output_folder/$genome" -p "$cores" -X "$insertSize" --rg-id "$readRoot" --rg "SM:1" "${bt2_extra[@]}" \
 	-1 "${readRoot}_1.fastq.gz" -2 "${readRoot}_2.fastq.gz" 2> "$resultname/bowtie2_align.log_out.txt" \
-	| awk -v a="$readRoot" '{if ($1~/^@/) {print} else {print $0"\tRG:Z:"a}}' \
 	| samtools view -@ "$cores" -f 0x2 -u -t "$genome.fai" - \
-	| samtools reheader -c 'sed "$ a\@RG\tID:$readRoot\tSM:1"' - \
 	| samtools sort -@ "$half_cores" -n -l "${ICORN2_COMPRESSION_LEVEL:-6}" -m 4G -o "$output_folder/$resultname/out.bam" -
 rm -f "$output_folder/$genome".*
 cat "$resultname/bowtie2_align.log_out.txt"
@@ -83,6 +81,11 @@ if [ "$return_markdup" != "0" ] ; then
 	echo -e "\nSorry, MarkDuplicatesSpark failed (exit $return_markdup). Check $resultname/MarkDuplicatesSpark_log.out.txt\n"
 	exit 1
 else
+	if [ -f "$output_folder/$resultname/out.sorted.markdup.bai" ] && [ ! -f "$output_folder/$resultname/out.sorted.markdup.bam.bai" ]; then
+		ln -sf out.sorted.markdup.bai "$output_folder/$resultname/out.sorted.markdup.bam.bai"
+	elif [ ! -f "$output_folder/$resultname/out.sorted.markdup.bam.bai" ]; then
+		samtools index -@ "$cores" "$output_folder/$resultname/out.sorted.markdup.bam"
+	fi
 	rm -f "$output_folder/$resultname/out.bam"
 	rm -rf "${TMPDIR:?}"/*
 fi

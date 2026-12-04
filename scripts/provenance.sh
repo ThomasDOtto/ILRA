@@ -76,6 +76,7 @@ write_provenance() {
 			"fastp|fastp --version" "FastQC|fastqc --version" "MultiQC|multiqc --version" \
 			"QUAST|quast.py --version" "BUSCO|busco --version" "SyRI|syri --version" \
 			"plotsr|plotsr --version" "Tapestry|weave -v" "BlobTools|blobtools --version" \
+			"igv-reports|create_report --version" "ACT|act -h" \
 			"R|Rscript --version" "Python|python3 --version" "Perl|perl -v" \
 			"Sphinx|sphinx-build --version" "GNU parallel|parallel --version"; do
 			label=${entry%%|*}; cmd=${entry#*|}
