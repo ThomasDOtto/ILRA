@@ -1,0 +1,118 @@
+# ============================================================================
+# ILRA v2.0 configuration template
+# ============================================================================
+# Copy this file and adjust the values for your assembly finishing run.
+# Run with: ILRA.sh -options your_config.yaml
+# CLI arguments override values in this file (CLI > YAML > built-in defaults).
+# Leave values empty ("") or remove lines to use built-in defaults.
+# ============================================================================
+
+# === Input/Output & Execution Control ===
+assembly: ""                           # Draft long-read assembly to improve (.fasta/.fa, optionally .gz; required)
+output: ""                             # Destination output directory (absolute or relative path; required)
+name: ""                               # Base prefix for output assembly (<name>.ILRA.fasta); defaults to assembly basename
+illumina_reads: ""                     # Root prefix of paired-end Illumina reads (<root>_1.fastq.gz and <root>_2.fastq.gz)
+correction_illumina_reads: "yes"       # Use Illumina short reads for Step 2b overlap validation & Step 4 polishing ('yes' or 'no')
+corrected_reads: ""                    # Corrected long reads (.fasta/.fastq, optionally .gz) for Step 5 Circlator & Step 7 QC
+raw_long_reads: ""                     # Optional raw long reads (.fasta/.fastq, optionally .gz) for standalone read-QC stats only
+long_reads_technology: "pb"            # Long-read sequencing platform ('pb' for PacBio or 'ont' for Oxford Nanopore)
+reference: ""                          # Reference genome FASTA (optional; skips Step 3 ABACAS2 & reference-guided QC if empty)
+gff_file: ""                           # Reference gene annotation GFF/BED for Step 7 QUAST gene discovery (optional)
+taxon_id: "5820"                       # NCBI Taxon ID or scientific name (default: '5820', Plasmodium)
+mode: "light"                          # Step 6 decontamination mode: 'light' (skip, default), 'taxon' (Kraken2), 'blast' (NCBI FCS), or 'both'
+databases: ""                          # Folder holding Kraken2 / NCBI FCS BLAST databases (defaults to <ILRA_dir>/databases)
+debug_step: "all"                      # Step to start/resume from ('step0','step1','step2a','step2b','step3','step4','step4i','step5','step6','step7', or 'all')
+end_step: "none"                       # Optional step to stop after ('step0'..'step7', or 'none' to run to completion)
+non_interactive: "no"                  # Skip 30-second overwrite/resume countdown prompts ('yes' or 'no'; auto-'yes' without TTY)
+dry_run: "no"                          # Validate inputs, databases, and tools in PATH and exit without writing ('yes' or 'no')
+
+# === Step 0: Standalone Read QC (Read-QC-Only; Never Trims Reads) ===
+qc_reads: "yes"                        # Run standalone read-QC-only stats on Illumina (-I) and long reads (-c/-raw_long_reads) ('yes' or 'no')
+
+# === Step 1: Contig Size Filtering & Header Sanitization ===
+filter_contig_size: 5000               # Minimum contig length (bp) retained in Step 1 (discarded contigs logged in Excluded.contigs.fofn)
+
+# === Step 2a & 2b: Self-MegaBLAST Containment & Overlap Merging ===
+megablast_word_size: 40                # Legacy MegaBLAST word size (-W) for all-vs-all contig alignment (default 40)
+megablast_evalue: "1e-80"              # Legacy MegaBLAST E-value cutoff (-e) for all-vs-all contig alignment (default '1e-80')
+megablast_dust: "no"                   # Enable MegaBLAST low-complexity DUST filter ('no' -> -F F, default; 'yes' -> -F T)
+overlap_length: 2000                   # Minimum alignment length (bp) for containment and terminal overlap candidates (default 2000)
+overlap_identity: 99                   # Minimum percent identity (%) for containment and terminal overlap candidates (default 99)
+overlap_fraction: 90                   # Minimum % of smaller contig covered to discard as contained in Step 2a (default 90)
+contained_end_deviation: 50            # Max unaligned terminal overhang (bp) allowed for contained contigs in Step 2b (default 50)
+overlap_end_deviation: 50              # Max unaligned terminal overhang (bp) allowed at contig ends when fusing overlaps in Step 2b (default 50)
+range_insert_size: 800                 # Max Illumina insert size range (bp) for Step 2b SMALT mapping (default 800)
+smalt_kmer: 20                         # SMALT index k-mer word length (-k) in Step 2b (default 20)
+smalt_step: 3                          # SMALT index step size (-s) in Step 2b (default 3)
+filter_using_illumina: "yes"           # Exclude contigs lacking Illumina coverage (depth <= notcovered_ratio_threshold * genome mean) ('yes' or 'no')
+notcovered_ratio_threshold: 0.10       # Fraction of whole-genome mean Illumina depth below/at which a contig is flagged uncovered (default 0.10)
+merging_coverage_threshold: 0.50       # Target ratio of overlap-region mean depth to whole-genome mean depth for valid overlaps (default 0.50)
+merging_coverage_deviation: 0.10       # Allowed positive deviation added to merging_coverage_threshold (default 0.10 -> accepts <= 0.60)
+merging_two_sided: "no"                # Enforce lower bound (Mc - Md <= ratio <= Mc + Md) instead of upper-only (ratio <= Mc + Md) ('yes' or 'no')
+
+# === Step 3: ABACAS2 Reference-Guided Contig Ordering ===
+abacas2_split: 0                       # Parallel chromosome blocks in ABACAS2 TilingGraph (0 = inherit block_size)
+abacas2_blast: 1                       # Run MegaBLAST against reference for ACT visualization files (1 = yes, 0 = no)
+abacas_check_overlap: 0                # Enable ABACAS2 reference-guided overlap fusing (0 = off, join with N-gaps [default]; 1 = fuse overlaps)
+abacas_max_contig_end: 500             # Max terminal overhang (bp) when abacas_check_overlap=1 in TilingGraph.pm (default 500)
+abacas_min_length: 1000                # Minimum MUMmer alignment length (bp) to place a contig on the reference (default 1000)
+abacas_min_identity: 98                # Minimum MUMmer percent identity (%) to place a contig on the reference, <= 99 (default 98)
+abacas_comparison: "nucmer"            # MUMmer4 comparison program: 'nucmer' (nucleotide, default) or 'promer' (6-frame translated)
+abacas_word_size: 20                   # MUMmer4 anchor word length (-l) in Step 3 (default 20)
+abacas_split_contigs: 0                # Allow ABACAS2 to split chimeric/rearranged contigs (0 = no, default; 1 = yes)
+abacas_gap_size: 100                   # Number of 'N' bases inserted between adjacent non-overlapping contigs on scaffolds (default 100)
+
+# === Step 4: Iterative Short-Read Polishing (iCORN2 or Pilon) ===
+pilon: "no"                            # Polisher engine: 'no' = iCORN2 (GATK + native-.fastq.gz SNP-o-matic, default), 'yes' = Pilon
+iterations_polishing: 3                # Number of iterative mapping + variant correction rounds in Step 4 (default 3)
+parts_icorn2_split: 0                  # Split assembly into N multi-contig parts for iCORN2 (0 = one part per contig, default)
+icorn2_fragment_size: 500              # Expected Illumina fragment size (bp) passed to SNP-o-matic in iCORN2 (default 500)
+icorn2_min_qual: 60                    # Minimum GATK Phred variant quality score accepted by iCORN2 (default 60)
+icorn2_max_contig_size: 60000000       # Max contig size (bp) processed by iCORN2 before Pilon fallback (default 60000000; 64-bit safe if raised)
+bowtie2_maxins: 1200                   # Bowtie2 maximum paired-end fragment length (-X) in Step 4 iCORN2 & Pilon (default 1200)
+bowtie2_extra_args: "--very-sensitive -N 1 -L 31 --rdg 5,2"  # Bowtie2 sensitivity flags in Step 4
+pilon_fix: "all"                       # Pilon --fix categories when pilon='yes' ('all', 'bases', 'snps,indels', etc.; default 'all')
+
+# === Step 5: Organelle / Plasmid Circularization (Meryl + Winnowmap + Circlator) ===
+seq_circularize: "MT|M76611|API"       # Extended regex matching contig names to circularize (e.g. mitochondrion/apicoplast)
+winnowmap_kmer: 15                     # Meryl k-mer size used to weight repetitive k-mers for Winnowmap in Step 5 (default 15)
+winnowmap_distinct: "0.9998"           # Meryl repetitive k-mer distinctness quantile cutoff in Step 5 & Step 7 (default '0.9998')
+circlator_data_type: "auto"            # Circlator --data_type ('auto' derives pacbio-corrected/nanopore-corrected from long_reads_technology)
+circlator_min_id: 95                   # Circlator merge --merge_min_id percent identity threshold (default 95)
+circlator_min_len: 500                 # Circlator merge --merge_min_length nucmer hit threshold in bp (default 500)
+
+# === Step 6: Taxonomic & Foreign Contamination Screening ===
+kraken2_databases: "standard_eupathdb_48_kraken2_db"  # Kraken2 database folder name inside 'databases' (or absolute path)
+kraken2_fast_mode: "no"                # Copy Kraken2 DB into /dev/shm RAM disk with --memory-mapping ('yes' or 'no')
+kraken2_confidence: "0.0"              # Kraken2 --confidence threshold in [0.0, 1.0] (default '0.0')
+kraken2_keep_unclassified: "no"        # Retain Kraken2 unclassified contigs alongside target-taxon contigs ('yes' or 'no')
+
+# === Step 7: Assembly Evaluation, Telomeres, Synteny & Sphinx Final Report ===
+quality_assessment: "yes"              # Execute Step 7 comprehensive QC, MultiQC, and Sphinx final_report.html ('yes' or 'no')
+busco_db: ""                           # BUSCO lineage dataset name or local path (e.g. 'plasmodium_odb10'); empty = auto-lineage
+busco_predictor: "metaeuk"             # BUSCO eukaryote gene predictor ('metaeuk' [default, matches ILRA paper], 'miniprot', or 'augustus')
+structural_variants: "no"              # Enable QUAST GRIDSS structural variant caller ('no' [default] or 'yes')
+ending_telomere_seq_1: "CCCTAAACCCTAAACCCTAAA"  # Forward/left terminal telomere motif (case-insensitive)
+ending_telomere_seq_2: "TTTAGGGTTTAGGGTTTAGGG"  # Reverse/right terminal telomere motif (case-insensitive)
+telomere_window: 1000                  # Terminal sequence window (bp) at each contig end scanned for telomere motifs (default 1000)
+tapestry_extra_motifs: "TTAGGG,CTTATT" # Comma-separated additional motifs passed to Tapestry weave alongside ending_telomere_seq_1/2
+ngenomesyn_min_len: 5000               # Minimum alignment block length (bp) displayed in NGenomeSyn synteny plots (default 5000)
+tidy_tmp_files: "yes"                  # Compress BAM/SAM alignments to CRAM and gzip intermediate FASTAs at pipeline end ('yes' or 'no')
+tidy_report_files: "yes"               # Deduplicate sphinx_report/html via hard-links (prune_sphinx_html.py) ('yes' or 'no')
+
+# === Performance & Resource Limits ===
+threads: 40                            # Total CPU threads used across multithreaded steps (default 40)
+block_size: 5                          # Default number of contigs/parts processed concurrently in GNU parallel blocks (default 5)
+blast_block_size: 0                    # Concurrent contig blocks in Step 2a MegaBLAST (0 = inherit block_size)
+blast_block_size_large: 2              # Concurrent contig blocks when retrying RAM-killed large MegaBLAST contigs (default 2)
+java_memory: "240g"                    # Maximum JVM heap size (-Xmx, e.g. '32g' or '240g') for GATK, Picard, and Pilon
+low_memory: "no"                       # Sequential / half-core low-RAM execution mode for iCORN2 ('yes' or 'no')
+low_space: "no"                        # Place iCORN2 mapping/GATK temporaries in /dev/shm RAM disk ('yes' or 'no')
+
+# === AI Annotation & Report Insights (Optional; Skipped Unless llm_endpoint Is Set) ===
+llm_endpoint: ""                       # OpenAI-compatible chat/completions URL (e.g. Ollama, vLLM, llama.cpp, OpenAI); redacted from all outputs
+llm_model: ""                          # Model identifier served at llm_endpoint (e.g. 'Qwen3-32B')
+llm_api_key: ""                        # Optional Bearer API key (defaults to 'dummy' for local servers; redacted from all outputs)
+llm_context_window: ""                 # Optional context window in tokens (e.g. '128000')
+multiqc_ai_args: "--per-section --builtin"  # Flags passed to scripts/multiqc_ai.py for MultiQC AI summaries
+ai_insights: "all"                     # Comma-separated Sphinx AI insight sections ('all', 'no', or subset of: reads_qc,multiqc,overlaps,polishing,decontamination,final_qc)

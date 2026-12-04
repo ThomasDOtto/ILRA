@@ -15,8 +15,11 @@ package icornLib;
 use Data::Dumper;
 use strict;
 
-my $SNPOMATIC_PATH    = $ENV{SNPOMATIC_HOME};
+my $SNPOMATIC_PATH    = $ENV{SNPOMATIC_HOME} // "";
 my $SNPOMATIC_PROGRAM = "findknownsnps";
+my $SNPOMATIC_BIN     = ($SNPOMATIC_PATH ne "" && -x "$SNPOMATIC_PATH/$SNPOMATIC_PROGRAM")
+                        ? "$SNPOMATIC_PATH/$SNPOMATIC_PROGRAM"
+                        : $SNPOMATIC_PROGRAM;
 
 
 my $MIN_INDEL_COVER   = 10;
@@ -1184,7 +1187,7 @@ sub callSNPoMatic{
 
   my $tmp_pileup = "$pileup.tmp";
 
-  my $Call ="$SNPOMATIC_PATH/$SNPOMATIC_PROGRAM --genome=$ref --fastq=$fastq --pileup=$tmp_pileup";
+  my $Call ="$SNPOMATIC_BIN --genome=$ref --fastq=$fastq --pileup=$tmp_pileup";
   !system("$Call 2> snpopmati.log_out.txt") or die "SNPoMatic did not run ok $Call \n";
 
 
@@ -1243,7 +1246,7 @@ sub callSubSNPoMaticPaired {
   my $tmp_pileup = "$pileup.$length.tmp";
 
   # call SNP
-  my $Call ="$SNPOMATIC_PATH/$SNPOMATIC_PROGRAM --genome=$ref --fastq=$fastq --pileup=$tmp_pileup --pair=$length --fragment=$insert_size --chop=2";
+  my $Call ="$SNPOMATIC_BIN --genome=$ref --fastq=$fastq --pileup=$tmp_pileup --pair=$length --fragment=$insert_size --chop=2";
   !system("$Call 2> snpopmati.log_out.txt") or die "SNPoMatic did not run ok $Call \n";
 
   $Call="awk '{ print \$1\":\"\$3\":\"\$5 }'  $tmp_pileup  > $pileup";
@@ -1261,8 +1264,10 @@ sub callSubSNPoMaticPairedV2 {
   my $length=99;
   my $tmp_pileup = "$pileup.$length.tmp";
 
-  # call SNP
-  my $Call ="$SNPOMATIC_PATH/$SNPOMATIC_PROGRAM --genome=$ref --fastq=".$readRoot."_1.fastq --fastq2=".$readRoot."_2.fastq --pileup=$tmp_pileup --fragment=$insert_size --chop=2";
+  # call SNP (supports native .fastq.gz via zlib-patched findknownsnps, falling back to .fastq)
+  my $fq1 = (-f "${readRoot}_1.fastq.gz") ? "${readRoot}_1.fastq.gz" : "${readRoot}_1.fastq";
+  my $fq2 = (-f "${readRoot}_2.fastq.gz") ? "${readRoot}_2.fastq.gz" : "${readRoot}_2.fastq";
+  my $Call ="$SNPOMATIC_BIN --genome=$ref --fastq=$fq1 --fastq2=$fq2 --pileup=$tmp_pileup --fragment=$insert_size --chop=2";
   !system("$Call 2> snpopmati.log_out.txt") or die "SNPoMatic did not run ok $Call \n";
 
   $Call="awk '{ print \$1\":\"\$3\":\"\$5 }'  $tmp_pileup  > $pileup";

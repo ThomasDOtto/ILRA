@@ -34,19 +34,21 @@ if ( ! (-f $genomeName)){
 	die " Sorry, genome doesn't exist\n";
 }
 
-if (-f $readRoot.".SNPoMATIC_1.fastq"){
+if (-f $readRoot.".SNPoMATIC_1.fastq.gz" || -f $readRoot.".SNPoMATIC_1.fastq"){
 $readRoot .= ".SNPoMATIC";
 }
-if ( ! (-f $readRoot."_1.fastq" ) || ! (-f $readRoot."_2.fastq" )){
-	die " Sorry, problem accession the fastq files\n";
+my $has_gz  = (-f $readRoot."_1.fastq.gz" && -f $readRoot."_2.fastq.gz");
+my $has_raw = (-f $readRoot."_1.fastq"    && -f $readRoot."_2.fastq");
+if ( !$has_gz && !$has_raw ){
+	die " Sorry, problem accessing the fastq(.gz) files for root $readRoot\n";
 }
 
 # if (!(isdigit($readRoot1FragmentSize)) || $readRoot1FragmentSize <0 || $readRoot1FragmentSize > 20000){
 #	die "Please set a better expected inset size.\n";
 # }
 
-if (!defined($minQual)) {
-  $minQual=60;
+if (!defined($minQual) || $minQual eq "") {
+  $minQual = (defined($ENV{ICORN2_MIN_QUAL}) && $ENV{ICORN2_MIN_QUAL} ne "") ? $ENV{ICORN2_MIN_QUAL} : 60;
 }
 ## Variable for version 2, including the shift and control with SNPoMatic
 

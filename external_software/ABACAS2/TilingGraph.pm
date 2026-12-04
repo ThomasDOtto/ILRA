@@ -56,10 +56,10 @@ my $countIT=1000;
 my $NAME;
 my $ref_leftHandPosContig;
 
-my $MAX_CONTIG_END=500;
+my $MAX_CONTIG_END = (defined($ENV{"ABA_MAX_CONTIG_END"}) && $ENV{"ABA_MAX_CONTIG_END"} ne "") ? $ENV{"ABA_MAX_CONTIG_END"} : 500;
 my $MAX_GAP_SIZE=10000;
 my $MIN_GAP_SIZE=100;
-my $GAP_SIZE=100;
+my $GAP_SIZE = (defined($ENV{"ABA_GAP_SIZE"}) && $ENV{"ABA_GAP_SIZE"} ne "") ? $ENV{"ABA_GAP_SIZE"} : 100;
 
 
 # Below is stub documentation for your module. You'd better edit it!

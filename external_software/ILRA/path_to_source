@@ -1,19 +1,14 @@
 #### Get the directory of the script:
-export EXTERNAL_SOFTWARE_DIR=$(dirname $( cd "$( dirname "${BASH_SOURCE[0]}" )" &> /dev/null && pwd ))
-echo -e "\nPlease make sure of having conda in PATH before running this so the export commands below are correct\n"
+export EXTERNAL_SOFTWARE_DIR=$(dirname "$( cd "$( dirname "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )")
+export ILRA_ROOT=$(dirname "$EXTERNAL_SOFTWARE_DIR")
+export PYTHONNOUSERSITE=1
+export R_LIBS_USER="-"
 
-#### Set PATH:
 conda_envs_path=$EXTERNAL_SOFTWARE_DIR/ILRA
-echo -e "\n\n\nCheck out other environmental variables automatically set in ILRA.sh that may need to change...\n\n\n"
-echo -e "\n\nPlease behave and be mindful with any queueing system, the resources you are using, the versions of the software that are in the PATH and are being used... etc\n\n"
-echo -e "\nPlease run manually the following before execution of 'ILRA.sh':\nexport PATH=$conda_envs_path/ILRA_env_busco/bin:$conda_envs_path/ILRA_env/bin:$(conda env list | grep -v "#" | head -1 | sed 's,.* ,,g')/bin:$(dirname $EXTERNAL_SOFTWARE_DIR):$(dirname $EXTERNAL_SOFTWARE_DIR)/bin:$EXTERNAL_SOFTWARE_DIR:$EXTERNAL_SOFTWARE_DIR/ABACAS2:$EXTERNAL_SOFTWARE_DIR/iCORN2:$HOME/bin:$PATH\n\nexport PERL5LIB=$EXTERNAL_SOFTWARE_DIR/ABACAS2:$EXTERNAL_SOFTWARE_DIR/iCORN2\n\nexport GATK_LOCAL_JAR=$conda_envs_path/ILRA_env/share/gatk4-4.3.0.0-0/gatk-package-4.3.0.0-local.jar\n\n"
-
-
-
-
-
-
-
-
-
-
+echo -e "\nSetting up ILRA v2.0 environment paths from $ILRA_ROOT (PYTHONNOUSERSITE=1 enabled)..."
+echo -e "\nRun or source the following before executing 'ILRA.sh' outside Apptainer:\n"
+echo -e "export PYTHONNOUSERSITE=1"
+echo -e "export R_LIBS_USER=\"-\""
+echo -e "export PATH=$conda_envs_path/ILRA_env_busco/bin:$conda_envs_path/ILRA_env/bin:$ILRA_ROOT:$ILRA_ROOT/bin:$ILRA_ROOT/scripts:$EXTERNAL_SOFTWARE_DIR:$EXTERNAL_SOFTWARE_DIR/ABACAS2:$EXTERNAL_SOFTWARE_DIR/iCORN2:\$PATH"
+echo -e "export PERL5LIB=$EXTERNAL_SOFTWARE_DIR/ABACAS2:$EXTERNAL_SOFTWARE_DIR/iCORN2:\$PERL5LIB"
+echo -e "if [ -d \"$conda_envs_path/ILRA_env/share\" ]; then export GATK_LOCAL_JAR=\$(find \"$conda_envs_path/ILRA_env/share\" -name 'gatk-package-*-local.jar' 2>/dev/null | head -1); fi\n"

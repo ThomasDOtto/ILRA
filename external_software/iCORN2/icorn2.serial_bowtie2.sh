@@ -1,8 +1,6 @@
 #!/bin/bash
-### Modified by José Luis Ruiz to improve performance and to be used as part of the ILRA pipeline in 2022. Check out the changelog to get a broad overview of the updates
+### Modified by José Luis Ruiz for ILRA v2.0 (native .fastq.gz snp-o-matic, 64-bit support, exposed thresholds)
 
-
-### Checking and setting arguments by default if not provided
 readRoot=$1
 fragmentSize=$2
 referenceORG=$3
@@ -10,254 +8,231 @@ start=$4
 end=$5
 parallel_block_size=$6; export parallel_block_size
 cores=$7
-java_memory=$8; export java_memory # export to be used also in other scripts
-seq_parts=$9 # iCORN2 may be too slow if there are hundreds or thousands of contigs in the sequences to correct, because by default it divides the sequences and process the contigs in parallel and ReorderSam maps and gets the bam file for each one of them. When a number is provided in this parameter, iCORN2 divides the sequences in "seq_parts" parts, and then it process them in parallel
+java_memory=$8; export java_memory
+seq_parts=$9
 low_mem_mode=${10}
 low_spa_mode=${11}
-export _JAVA_OPTIONS="-Xms10g -Xmx$java_memory"
 
-echo -e "We are automatically setting ICORN2_HOME to:"
-ICORN2_HOME=$(dirname "$0"); export ICORN2_HOME
-echo $ICORN2_HOME
-
-if [ -z "$readRoot" ] || [ -z "$fragmentSize" ] || [ -z "$referenceORG" ] || [ -z "$start" ] || [ -z "$end" ] || [ -z "$parallel_block_size" ] || [ ! -f "$referenceORG" ] ; then
-	echo "Oh $(whoami), you have to call me and provide Illumina short reads and a correct reference
-### Usage:
-icorn2.serial_bowtie2.sh <Illumina reads root name> <Illumina reads fragment size> <Reference genome> <Number iteration to start> <Number iteration to stop> <Number of parts to process simultaneously> <Cores> <Low memory mode>
-
-Multithreading would be used in several steps, such as the mapping stage and the GATK variant calls. For more debugging information, please set the environmental variable ICORN2_VERBOSE to an integer, for example 'ICORN2_VERBOSE=1; export ICORN2_VERBOSE'
-
-iCORN2 expects Illumina short reads whose root name is provided with absolute paths (the files should be prepared to follow the name convention <Illumina reads root name>_1.fastq.gz and <Illumina reads root name>_2.fastq.gz)
-To continue a correction use <Number iteration to start> with one unit more than the iteration that you want to resume, for example to continue after three iterations just put 4
-To activate the low memory mode, provide 'yes' as the argument. Otherwise, use 'no' or leave empty ('no' is used as default)
-iCORN2 is dividing the input sequences in the constituent parts, which will be by default simultaneously processed. To this end, the number of cores will be automatically distributed, but the memory usage may increase. If the number of parts to process simultaneoursly is larger than the number of cores, or larger than the number of input sequences, or if you provide 'yes' to the low memory argument, the parts will be sequentially processed instead, using half the cores. If still running into memory issues, try and decrease the cores even more or reduce the number of parts that are simultaneously processed...
-
-"
-	exit 1;
-
-fi
-
-if [ -z "$cores" ] ; then
-	cores=1
-fi
-echo -e "Current cores: $cores cores\n"
-
-if [ -z "$low_mem_mode" ] ; then
-	low_mem_mode="no"
-fi
-
-if [ -z "$low_spa_mode" ] ; then
-	low_spa_mode="no"
-fi
-
-if [ -z "$java_memory" ]; then
-	java_memory=100g
-	echo "Number of threads: "$cores
-	export _JAVA_OPTIONS="-Xms10g -Xmx$java_memory"
-fi
-
-if [ -z "$seq_parts" ]; then
-	seq_parts=0	
-fi
+[ -z "$cores" ] || [ "$cores" -lt 1 ] && cores=1
+[ -z "$low_mem_mode" ] && low_mem_mode="no"
+[ -z "$low_spa_mode" ] && low_spa_mode="no"
+[ -z "$java_memory" ] && java_memory="100g"
+[ -z "$seq_parts" ] && seq_parts=0
 export seq_parts
 
-if [ "$parallel_block_size" -gt $(grep -c ">" $referenceORG) ]; then
-	parallel_block_size=$(grep -c ">" $referenceORG)
+java_memory_num=${java_memory%[gGmM]}
+[ -z "$java_memory_num" ] && java_memory_num=16
+xms_init=$(( java_memory_num < 10 ? 1 : 10 ))
+export _JAVA_OPTIONS="-Xms${xms_init}g -Xmx$java_memory"
+
+echo -e "We are automatically setting ICORN2_HOME to:"
+ICORN2_HOME=$( cd "$( dirname "${BASH_SOURCE[0]}" )" &> /dev/null && pwd ); export ICORN2_HOME
+echo "$ICORN2_HOME"
+
+if [ -z "$readRoot" ] || [ -z "$fragmentSize" ] || [ -z "$referenceORG" ] || [ -z "$start" ] || [ -z "$end" ] || [ -z "$parallel_block_size" ] || [ ! -f "$referenceORG" ] ; then
+	echo "Usage: icorn2.serial_bowtie2.sh <Illumina reads root name> <Illumina reads fragment size> <Reference genome> <Start iter> <Stop iter> <Parallel blocks> <Cores> <Java memory> <Seq parts> <Low mem> <Low space>"
+	exit 1
 fi
 
-cores_split=$((cores / parallel_block_size)) # subset of cores for the simultaneous SNP calling threads
+echo -e "Current cores: $cores cores\n"
 
-if [ $cores_split -eq 0 ]; then
+n_contigs=$(grep -c ">" "$referenceORG")
+if [ "$parallel_block_size" -gt "$n_contigs" ]; then
+	parallel_block_size=$n_contigs
+fi
+[ "$parallel_block_size" -lt 1 ] && parallel_block_size=1
+
+cores_split=$((cores / parallel_block_size))
+if [ "$cores_split" -eq 0 ]; then
 	low_mem_mode="yes"
+	cores_split=1
 fi
 
-export low_mem_mode
-export low_spa_mode
+export low_mem_mode low_spa_mode
 
-if [ $low_spa_mode == "no" ]; then
-	tmp_dir=$PWD/tmp_dir
+if [ "$low_spa_mode" == "no" ]; then
+	tmp_dir="$PWD/tmp_dir"
 else
-	tmp_dir=/dev/shm/tmp_dir
+	tmp_dir="/dev/shm/tmp_dir_$$"
 fi
-mkdir -p $tmp_dir; export TMPDIR=$tmp_dir # make local temporal dir to store gatk and picard, amongst other temps...
+mkdir -p "$tmp_dir"; export TMPDIR="$tmp_dir"
 
-### Setting up the reference sequences...
-refRoot=$(echo $referenceORG | perl -nle '@ar=split(/\//); print $ar[($ar[scalar(@ar)]-1)]') # For getting a copy of the reference in the folder, without | in the name and single line:
+if [ -x "$ICORN2_HOME/fasta-splitter" ]; then
+	FASTA_SPLITTER="$ICORN2_HOME/fasta-splitter"
+else
+	FASTA_SPLITTER="fasta-splitter"
+fi
+
+run_picard_dict() {
+	local ref_prefix=$1
+	if [ -f "$ICORN2_HOME/picard.jar" ]; then
+		java -XX:-UseParallelGC -XX:ParallelGCThreads=2 -jar "$ICORN2_HOME/picard.jar" CreateSequenceDictionary -R "${ref_prefix}.fa" -O "${ref_prefix}.dict" -TMP_DIR "$TMPDIR"
+	elif [ -n "${PICARD_JAR:-}" ] && [ -f "$PICARD_JAR" ]; then
+		java -XX:-UseParallelGC -XX:ParallelGCThreads=2 -jar "$PICARD_JAR" CreateSequenceDictionary -R "${ref_prefix}.fa" -O "${ref_prefix}.dict" -TMP_DIR "$TMPDIR"
+	else
+		picard CreateSequenceDictionary -R "${ref_prefix}.fa" -O "${ref_prefix}.dict" -TMP_DIR "$TMPDIR"
+	fi
+}
+export -f run_picard_dict
+
+refRoot=$(basename "$referenceORG")
 if [ ! -f "ICORN2.$refRoot.$start" ]; then
-	cat $referenceORG | perl -e 'while(<STDIN>) {if (/>(\S+)/){ chomp; s/\|/_/g; s/\./_/g; print "$_\n";} else {print}}' | awk '{if(NR==1) {print $0} else {if($0 ~ /^>/) {print "\n"$0} else {printf $0}}}' > ICORN2.$refRoot.$start
+	perl -e 'while(<STDIN>) {if (/>(\S+)/){ chomp; s/\|/_/g; s/\./_/g; print "$_\n";} else {print}}' < "$referenceORG" \
+		| awk '{if(NR==1) {print $0} else {if($0 ~ /^>/) {print "\n"$0} else {printf $0}}}' > "ICORN2.$refRoot.$start"
 fi
 
-### Executing iCORN2...
+bt2_maxins=${BOWTIE2_MAXINS:-1200}
+maxsize=${ICORN2_MAX_CONTIG_SIZE:-60000000}; export maxsize
+
 readRootOriginal=$readRoot
-for ((i=$start;$i<=$end;i++)); do
+for ((i=start; i<=end; i++)); do
 	readRoot=$readRootOriginal
 	echo -e "\n\n\n#### ITERATION ++++ $i"
-	if [ -f "ICORN2.$refRoot.$(($i+1))" ]; then 
+	if [ -f "ICORN2.$refRoot.$((i+1))" ]; then
 		echo "Skipping iteration $i, which apparently was already done"
 		continue
 	fi
-	time1=`date +%s`
-### Call the mapper
-	echo -e "\nCalling the mapper...\n"
-	echo -e "\n\n\n#### ITERATION ++++ $i" &>> icorn2.mapper_log_out.txt	
-	$ICORN2_HOME/icorn2.mapper.sh ICORN2.$refRoot.$i 13 3 $readRoot ICORN2_$i 1200 $cores &>> icorn2.mapper_log_out.txt
+	time1=$(date +%s)
+	echo -e "\nCalling the mapper (Bowtie2 maxins=$bt2_maxins)...\n"
+	echo -e "\n\n\n#### ITERATION ++++ $i" &>> icorn2.mapper_log_out.txt
+	"$ICORN2_HOME/icorn2.mapper.sh" "ICORN2.$refRoot.$i" 13 3 "$readRoot" "ICORN2_$i" "$bt2_maxins" "$cores" &>> icorn2.mapper_log_out.txt
 	return_markdup=$?
 	if [ "$return_markdup" != "0" ] ; then
 		echo -e "\nSorry, icorn2.mapper.sh failed... Please check logs and try again\n"
-		exit 1;
+		exit 1
 	else
- 		echo -e "\nMapper DONE\n"
-   	fi
-### Call SNP caller and correction in splitted sequences:
-	cd ICORN2_$i
-	ln -sf ../ICORN2.$refRoot.$i ref.fa
-# Separating the sequences and subsetting the alignment (with updated java, make sure not to use the java 1.7 that's required by iCORN2's GenomeAnalysisTK.jar, but a more recent one, for example the 1.8 that GATK requires))
-	echo -e "\nSeparating the sequences and analyzing them in parallel...\n"
-	echo "Make sure not to use the java 1.7 that's required by iCORN2's GenomeAnalysisTK.jar, but a more recent one, for example the 1.8 that GATK requires..."
-	# Separating the sequences and creating and array
-	# iCORN2 may be too slow if there are hundreds or thousands of contigs in the sequences to correct, because by default it divides the sequences and process the contigs in parallel and ReorderSam maps and gets the bam file for each one of them.
-	# If the option is provided by the user, iCORN2 divides the sequences in "seq_parts" parts, and then it process them in parallel. Even if the fasta files being processed are then not a single contigs, overall is way faster if there were hundreds or thousands of contigs in the original sequence
-	# iCORN2 is likely going to fail if any of the sequences being processed is larger than or around 60Mb. This will try to avoid it, but it'll never cut away individual contigs or chromosomes...
-	if [ $seq_parts -eq 0 ]; then
-		cat ref.fa | awk '{ if (substr($0, 1, 1)==">") {filename=(substr($0,2) "_splitter-part.fa")} print $0 > filename }'
-		for f in *splitter-part.fa; do mv "$f" $(echo $f | sed -E 's/[, ]+/_/g'); done
-	else
-		$ICORN2_HOME/fasta-splitter --n-parts $seq_parts --nopad --measure seq --line-length 0 --out-dir $PWD --part-num-prefix .splitter-part- ref.fa
+		echo -e "\nMapper DONE\n"
 	fi
-	maxsize=60000000; export maxsize
-	echo -e "\nPlease note iCORN2 is likely going to fail if any of the sequences being processed is larger than or around 60Mb... The program detected that the following files and sequences are above the threshold: (and will try to handle these accordingly by further dividing the individual sequences)"
-	for f in $(ls -l | grep "splitter-part" | sed 's,  *, ,g' | cut -d " " -f5); do
-		if (( f > maxsize)); then
-			echo $f >> larger_contigs.txt
-			echo $(ls -l | grep "splitter-part" | sed 's,  *, ,g' | grep $f | cut -d " " -f9)
-			echo $(grep ">" $(ls -l | grep "splitter-part" | sed 's,  *, ,g' | grep $f | cut -d " " -f9))
+
+	cd "ICORN2_$i" || exit 1
+	ln -sf "../ICORN2.$refRoot.$i" ref.fa
+	echo -e "\nSeparating the sequences and analyzing them in parallel (maxsize=$maxsize)...\n"
+
+	if [ "$seq_parts" -eq 0 ]; then
+		awk '{ if (substr($0, 1, 1)==">") {filename=(substr($0,2) "_splitter-part.fa")} print $0 > filename }' ref.fa
+		for f in *splitter-part.fa; do
+			clean_f=$(echo "$f" | sed -E 's/[, ]+/_/g')
+			[ "$f" != "$clean_f" ] && mv "$f" "$clean_f"
+		done
+	else
+		"$FASTA_SPLITTER" --n-parts "$seq_parts" --nopad --measure seq --line-length 0 --out-dir "$PWD" --part-num-prefix .splitter-part- ref.fa
+	fi
+
+	for part_file in *splitter-part*.fa; do
+		[ -f "$part_file" ] || continue
+		fsize=$(stat -c%s "$part_file")
+		if (( fsize > maxsize )); then
+			echo "$fsize" >> larger_contigs.txt
+			echo "$part_file"
+			grep ">" "$part_file"
 		fi
 	done
 	if [ -s larger_contigs.txt ]; then
-		rm $(ls | grep "splitter-part") && $ICORN2_HOME/fasta-splitter --part-size $maxsize --nopad --measure seq --line-length 0 --out-dir $PWD --part-num-prefix .splitter-part- ref.fa
-	else
-		echo "None"
+		rm -f ./*splitter-part*.fa && "$FASTA_SPLITTER" --part-size "$maxsize" --nopad --measure seq --line-length 0 --out-dir "$PWD" --part-num-prefix .splitter-part- ref.fa
 	fi
-	echo -e "\nFinal checking if there are still files and sequences above the size threshold..."
-	for f in $(ls -l | grep "splitter-part" | sed 's,  *, ,g' | cut -d " " -f5); do
-		if (( f > maxsize)); then
-			echo $(ls -l | grep "splitter-part" | sed 's,  *, ,g' | grep $f | cut -d " " -f9) >> larger_contigs2.txt
-			echo $(ls -l | grep "splitter-part" | sed 's,  *, ,g' | grep $f | cut -d " " -f9)
-			echo $(grep ">" $(ls -l | grep "splitter-part" | sed 's,  *, ,g' | grep $f | cut -d " " -f9))
+
+	for part_file in *splitter-part*.fa; do
+		[ -f "$part_file" ] || continue
+		fsize=$(stat -c%s "$part_file")
+		if (( fsize > maxsize )); then
+			echo "$part_file" >> larger_contigs2.txt
 		fi
 	done
 	if [ -s larger_contigs2.txt ]; then
-		echo -e "\n\nDue the size threshold for SNP-o-matic (~60Mb), iCORN2 is not suitable and if allowed to continue, there would be segmentation errors in the following files:"
-		cat larger_contigs2.txt; echo -e "\n"
-		echo -e "\nFalling back to the splitting chosen by the user\n"
-		rm $(ls | grep "splitter-part")
-		if [ $seq_parts -eq 0 ]; then
-			cat ref.fa | awk '{ if (substr($0, 1, 1)==">") {filename=(substr($0,2) "_splitter-part.fa")} print $0 > filename }'
-			for f in *splitter-part.fa; do mv "$f" $(echo $f | sed -E 's/[, ]+/_/g'); done
+		echo -e "\nSequences above maxsize=$maxsize detected; falling back to Pilon for those contigs:"
+		cat larger_contigs2.txt
+		rm -f ./*splitter-part*.fa
+		if [ "$seq_parts" -eq 0 ]; then
+			awk '{ if (substr($0, 1, 1)==">") {filename=(substr($0,2) "_splitter-part.fa")} print $0 > filename }' ref.fa
+			for f in *splitter-part.fa; do
+				clean_f=$(echo "$f" | sed -E 's/[, ]+/_/g')
+				[ "$f" != "$clean_f" ] && mv "$f" "$clean_f"
+			done
 		else
-			$ICORN2_HOME/fasta-splitter --n-parts $seq_parts --nopad --measure seq --line-length 0 --out-dir $PWD --part-num-prefix .splitter-part- ref.fa
-		fi		
-	else
-		echo "None"
-	fi
-	echo -e "\nSo, Pilon is going to be used for the following files instead of iCORN2: (the final output sequences would be corrected, but the iCORN2 statistics would be incomplete because not accouting for the Pilon-corrected sequences)"
-	for f in $(ls -l | grep "splitter-part" | sed 's,  *, ,g' | cut -d " " -f5); do
-		if (( f > maxsize)); then
-			echo $f >> larger_contigs3.txt
-			echo $(ls -l | grep "splitter-part" | sed 's,  *, ,g' | grep $f | cut -d " " -f9)
-			echo $(grep ">" $(ls -l | grep "splitter-part" | sed 's,  *, ,g' | grep $f | cut -d " " -f9))
+			"$FASTA_SPLITTER" --n-parts "$seq_parts" --nopad --measure seq --line-length 0 --out-dir "$PWD" --part-num-prefix .splitter-part- ref.fa
 		fi
-	done
-	if [ ! -s larger_contigs3.txt ]; then
-		echo -e "None\n"
-	fi
-	
-	arr=($(ls -lS | awk '{print $9}' | awk 'NF' | grep -v ref.fa | grep "splitter-part")); length_arr=${#arr[@]}; export length_arr
-
-# Decompressing the Illumina short reads...
-# This may be time- and space-consuming, but unfortunately it is mandatory, since SNP-o-matic in the iCORN2's correction step does not allow gzipped .fastq (WIP in the future I'll fork and update the findknownspns software)
-	if [ $low_spa_mode == "no" ]; then
-	        parallel --verbose --joblog processing_decompressing_log_out_2.txt -j 2 "pigz -dfc -p $cores $readRoot\_{}.fastq.gz > $PWD/"${readRoot##*/}"\_{}.fastq" ::: {1..2} &> processing_decompressing_log_out.txt
-	        awk -F"\t" 'NR==1; NR > 1{OFS="\t"; $3=strftime("%Y-%m-%d %H:%M:%S", $3); print $0}' processing_decompressing_log_out_2.txt > tmp && mv tmp processing_decompressing_log_out_2.txt
-		readRoot=$PWD/"${readRoot##*/}"
-	else
-	        parallel --verbose --joblog processing_decompressing_log_out_2.txt -j 2 "pigz -dfc -p $cores $readRoot\_{}.fastq.gz > /dev/shm/"${readRoot##*/}"\_{}.fastq" ::: {1..2} &> processing_decompressing_log_out.txt
-	        awk -F"\t" 'NR==1; NR > 1{OFS="\t"; $3=strftime("%Y-%m-%d %H:%M:%S", $3); print $0}' processing_decompressing_log_out_2.txt > tmp && mv tmp processing_decompressing_log_out_2.txt
-	        readRoot=/dev/shm/"${readRoot##*/}"	
-	fi	
-
-# Parallel processing of the sequences...
-	parallel --verbose --joblog processing_split_parts_faidx_log_out_2.txt -j $cores samtools faidx {} ::: ${arr[@]} &> processing_split_parts_faidx_log_out.txt
-	awk -F"\t" 'NR==1; NR > 1{OFS="\t"; $3=strftime("%Y-%m-%d %H:%M:%S", $3); print $0}' processing_split_parts_faidx_log_out_2.txt > tmp && mv tmp processing_split_parts_faidx_log_out_2.txt
-	
-	parallel --verbose --joblog processing_split_parts_createseqdictionary_log_out_2.txt -j $cores java -XX:-UseParallelGC -XX:ParallelGCThreads=$cores -jar $ICORN2_HOME/picard.jar CreateSequenceDictionary -R {}.fa -O {}.dict -TMP_DIR $TMPDIR ::: $(echo ${arr[@]} | sed 's,.fa,,g') &> processing_split_parts_createseqdictionary_log_out.txt
-	awk -F"\t" 'NR==1; NR > 1{OFS="\t"; $3=strftime("%Y-%m-%d %H:%M:%S", $3); print $0}' processing_split_parts_createseqdictionary_log_out_2.txt > tmp && mv tmp processing_split_parts_createseqdictionary_log_out_2.txt
-	
-	if [ $low_mem_mode == "no" ]; then
-		echo -e "Cores to be used simultaneously to process each split sequence: $cores_split"
-		echo -e "\nProcessing simultaneously splitted sequences in blocks of at most $parallel_block_size elements, please change the variable 'blocks_size (-b)' or 'parts_icorn2_split' (-P) in the ILRA.sh main script if required, for example because less cores available or running into memory issues, freezing, incomplete files..."
-		echo -e "\nPlease be aware that temp files adding up to hundreds of GBs can be created during the parallel execution of iCORN2...\n"
-
-		parallel --verbose --joblog processing_split_parts_correction_icorn2_log_out_2.txt -j $parallel_block_size icorn2.snpcall.correction.sh {} $cores_split $readRoot $fragmentSize {}.$(($i+1)) $i "&>" {}.snpcall.correction.log ::: ${arr[@]} &> processing_split_parts_correction_icorn2_log_out.txt
-		awk -F"\t" 'NR==1; NR > 1{OFS="\t"; $3=strftime("%Y-%m-%d %H:%M:%S", $3); print $0}' processing_split_parts_correction_icorn2_log_out_2.txt > tmp && mv tmp processing_split_parts_correction_icorn2_log_out_2.txt
-			
-		# Double check if some has been killed due to RAM usage (exit signal 9, rerun with more resources)
-		if [ "$(awk '{ print $9 }' processing_split_parts_correction_icorn2_log_out_2.txt | grep -c "9")" -gt 0 ]; then
-			echo -e "\nRunning the correction of the following samples again giving more resources:"
-			echo $(awk '$9 == 9 {print}' processing_split_parts_correction_icorn2_log_out_2.txt | awk '{ print $11 }')
-			arr=($(awk '$9 == 9 {print}' processing_split_parts_correction_icorn2_log_out_2.txt | awk '{ print $11 }')); length_arr=${#arr[@]}; export length_arr
-			cores_split=$((cores / length_arr))
-			parallel --verbose --joblog processing_split_parts_correction_icorn2_log_out_2_2.txt -j $parallel_block_size icorn2.snpcall.correction.sh {} $cores_split $readRoot $fragmentSize {}.$(($i+1)) $i "&>" {}.snpcall.correction.log ::: ${arr[@]} &> processing_split_parts_correction_icorn2_log_out2.txt
-			awk -F"\t" 'NR==1; NR > 1{OFS="\t"; $3=strftime("%Y-%m-%d %H:%M:%S", $3); print $0}' processing_split_parts_correction_icorn2_log_out_2_2.txt > tmp && mv tmp processing_split_parts_correction_icorn2_log_out_2_2.txt
-		fi
-	elif [ $low_mem_mode == "yes" ]; then
-		echo -e "Low memory mode, sequential processing instead of parallel, cores to be used to process each split sequence: $((cores / 2))"
-		for part in $(find . -name "*.fa" -exec basename {} \; | grep -v ref.fa); do
-			java -XX:-UseParallelGC -XX:ParallelGCThreads=$((cores / 2)) -Djava.io.tmpdir=$TMPDIR -jar $ICORN2_HOME/picard.jar ReorderSam INPUT=out.sorted.markdup.bam OUTPUT=$part.bam SEQUENCE_DICTIONARY=${part%.*}.dict REFERENCE_SEQUENCE=$part S=true VERBOSITY=WARNING COMPRESSION_LEVEL=9 CREATE_INDEX=true TMP_DIR=$TMPDIR
-			icorn2.snpcall.correction.sh $part $part.bam $((cores / 2)) $readRoot $fragmentSize $part.$(($i+1)) $i
+		for part_file in *splitter-part*.fa; do
+			[ -f "$part_file" ] || continue
+			fsize=$(stat -c%s "$part_file")
+			if (( fsize > maxsize )); then
+				echo "$fsize" >> larger_contigs3.txt
+			fi
 		done
 	fi
-	cd ../
-# Merge the different splits:
-	cat $(find $PWD/ICORN2_$i -name "*.fa.$(($i+1)).tmp*") | awk '{if(NR==1) {print $0} else {if($0 ~ /^>/) {print "\n"$0} else {printf $0}}}' > ICORN2.$refRoot.$(($i+1)); rm $(find $PWD/ICORN2_$i -name "*.fa.$(($i+1))")
-# Collecting results:
-	if [ "$(find $PWD/ICORN2_$i -name "*pilon.fa*" | wc -l)" -eq 0 ]; then
-		echo "SNP" > ICORN2_$i/iter.$i.General.stats; awk '/^SNP$/,/^INS$/' $(find $PWD/ICORN2_$i -name "*General.stats" | grep -v iter) | sed "/SNP/d" | sed "/INS/d" | sort >> ICORN2_$i/iter.$i.General.stats
-		echo "INS" >> ICORN2_$i/iter.$i.General.stats; awk '/^INS$/,/^DEL$/' $(find $PWD/ICORN2_$i -name "*General.stats" | grep -v iter) | sed "/INS/d" | sed "/DEL/d" | sort >> ICORN2_$i/iter.$i.General.stats
-		echo "DEL" >> ICORN2_$i/iter.$i.General.stats; awk '/^DEL$/,/^HETERO$/' $(find $PWD/ICORN2_$i -name "*General.stats" | grep -v iter) | sed "/DEL/d" | sed "/HETERO/d" | sort >> ICORN2_$i/iter.$i.General.stats
-		echo "HETERO" >> ICORN2_$i/iter.$i.General.stats; awk '/^HETERO$/,/^Rej.SNP$/' $(find $PWD/ICORN2_$i -name "*General.stats" | grep -v iter) | sed "/HETERO/d" | sed "/Rej.SNP/d" | sort >> ICORN2_$i/iter.$i.General.stats
-		echo "Rej.SNP" >> ICORN2_$i/iter.$i.General.stats; awk '/^Rej.SNP$/,/^Rej.INS$/' $(find $PWD/ICORN2_$i -name "*General.stats" | grep -v iter) | sed "/Rej.SNP/d" | sed "/Rej.INS/d" | sort >> ICORN2_$i/iter.$i.General.stats
-		echo "Rej.INS" >> ICORN2_$i/iter.$i.General.stats; awk '/^Rej.INS$/,/^Rej.DEL$/' $(find $PWD/ICORN2_$i -name "*General.stats" | grep -v iter) | sed "/Rej.INS/d" | sed "/Rej.DEL/d" | sort >> ICORN2_$i/iter.$i.General.stats
-		echo "Rej.DEL" >> ICORN2_$i/iter.$i.General.stats; awk -v RS='(^|\n)Rej.DEL\n' 'END{printf "%s", $0}' $(find $PWD/ICORN2_$i -name "*General.stats" | grep -v iter) | sort >> ICORN2_$i/iter.$i.General.stats
-		echo "Current corrections:"; perl $ICORN2_HOME/icorn2.collectResults.pl .
+
+	arr=($(ls -1S ./*splitter-part*.fa 2>/dev/null | sed 's,^\./,,'))
+	length_arr=${#arr[@]}; export length_arr
+
+	# Native .fastq.gz reading via zlib-patched findknownsnps (0 GB temporary FASTQ decompression!)
+	echo -e "Using native .fastq.gz streaming in SNP-o-matic (no disk FASTQ decompression required)."
+
+	parallel --verbose --joblog processing_split_parts_faidx_log_out_2.txt -j "$cores" samtools faidx {} ::: "${arr[@]}" &> processing_split_parts_faidx_log_out.txt
+	awk -F"\t" 'NR==1; NR > 1{OFS="\t"; $3=strftime("%Y-%m-%d %H:%M:%S", $3); print $0}' processing_split_parts_faidx_log_out_2.txt > tmp && mv tmp processing_split_parts_faidx_log_out_2.txt
+
+	parallel --verbose --joblog processing_split_parts_createseqdictionary_log_out_2.txt -j "$cores" run_picard_dict {} ::: $(printf '%s\n' "${arr[@]}" | sed 's,\.fa$,,g') &> processing_split_parts_createseqdictionary_log_out.txt
+	awk -F"\t" 'NR==1; NR > 1{OFS="\t"; $3=strftime("%Y-%m-%d %H:%M:%S", $3); print $0}' processing_split_parts_createseqdictionary_log_out_2.txt > tmp && mv tmp processing_split_parts_createseqdictionary_log_out_2.txt
+
+	if [ "$low_mem_mode" == "no" ]; then
+		echo -e "Cores per split sequence: $cores_split (parallel blocks: $parallel_block_size)"
+		parallel --verbose --joblog processing_split_parts_correction_icorn2_log_out_2.txt -j "$parallel_block_size" \
+			"$ICORN2_HOME/icorn2.snpcall.correction.sh" {} "$cores_split" "$readRoot" "$fragmentSize" "{}.$((i+1))" "$i" "&>" "{}.snpcall.correction.log" ::: "${arr[@]}" &> processing_split_parts_correction_icorn2_log_out.txt
+		awk -F"\t" 'NR==1; NR > 1{OFS="\t"; $3=strftime("%Y-%m-%d %H:%M:%S", $3); print $0}' processing_split_parts_correction_icorn2_log_out_2.txt > tmp && mv tmp processing_split_parts_correction_icorn2_log_out_2.txt
+
+		if [ "$(awk 'NR>1 && $9 == 9 {c++} END{print c+0}' processing_split_parts_correction_icorn2_log_out_2.txt)" -gt 0 ]; then
+			echo -e "\nRerunning OOM-killed split sequences with more resources:"
+			arr=($(awk 'NR>1 && $9 == 9 {print $11}' processing_split_parts_correction_icorn2_log_out_2.txt))
+			length_arr=${#arr[@]}; export length_arr
+			cores_split=$(( cores / (length_arr > 0 ? length_arr : 1) ))
+			[ "$cores_split" -lt 1 ] && cores_split=1
+			parallel --verbose --joblog processing_split_parts_correction_icorn2_log_out_2_2.txt -j "$parallel_block_size" \
+				"$ICORN2_HOME/icorn2.snpcall.correction.sh" {} "$cores_split" "$readRoot" "$fragmentSize" "{}.$((i+1))" "$i" "&>" "{}.snpcall.correction.log" ::: "${arr[@]}" &> processing_split_parts_correction_icorn2_log_out2.txt
+			awk -F"\t" 'NR==1; NR > 1{OFS="\t"; $3=strftime("%Y-%m-%d %H:%M:%S", $3); print $0}' processing_split_parts_correction_icorn2_log_out_2_2.txt > tmp && mv tmp processing_split_parts_correction_icorn2_log_out_2_2.txt
+		fi
 	else
-		echo -e "\nSome sequences were corrected with Pilon instead of snp-o-matic, global summary of the corrections are:"
-		for f in $(find $PWD/ICORN2_$i -name "*General.stats" | grep -v iter); do awk '/SNP|INS|DEL|HETERO|Rej.DEL|Rej.INS|Rej.SNP/ {category=$1; next} {sum[category]+=$2} END {for (i in sum) {print i, sum[i]}}' $f; done | awk '{sum[$1] += $2} END {for (i in sum) print "Corrected SNP-o-matic - " i, sum[i]}' | sort -k6
-		input=$(find $PWD/ICORN2_$i -name "*_pilon_log_out.txt" | xargs egrep "Corrected" | sed 's,.*:,,g')
-		snps=$(echo "$input" | awk '{snps+=$2} END{print snps}' FS='[ ;]+' RS='\n')
-		ambiguous_bases=$(echo "$input" | awk '{amb+=$4} END{print amb}' FS='[ ;]+' RS='\n')
-		small_insertions=$(echo "$input" | awk '{ins+=$8} END{print ins}' FS='[ ;]+' RS='\n')
-		small_deletions=$(echo "$input" | awk '{del+=$14} END{print del}' FS='[ ;]+' RS='\n')
+		seq_cores=$(( cores > 1 ? cores / 2 : 1 ))
+		echo -e "Low memory mode: sequential processing with $seq_cores cores"
+		length_arr=1; export length_arr
+		for part in "${arr[@]}"; do
+			"$ICORN2_HOME/icorn2.snpcall.correction.sh" "$part" "$seq_cores" "$readRoot" "$fragmentSize" "$part.$((i+1))" "$i" &> "$part.snpcall.correction.log"
+		done
+	fi
+	cd ../ || exit 1
+
+	# Merge split parts (supports both iCORN2 .fa.<i+1> inside *.out and Pilon *_pilon.fa.<i+1>.tmp)
+	cat $(find "$PWD/ICORN2_$i" \( -name "*.fa.$((i+1))" -o -name "*_pilon.fa.$((i+1)).tmp" \) | sort) \
+		| awk '{if(NR==1) {print $0} else {if($0 ~ /^>/) {print "\n"$0} else {printf $0}}}' > "ICORN2.$refRoot.$((i+1))"
+	find "$PWD/ICORN2_$i" -name "*.fa.$((i+1)).tmp*" -delete 2>/dev/null || true
+
+	if [ "$(find "$PWD/ICORN2_$i" -name "*pilon.fa*" | wc -l)" -eq 0 ]; then
+		echo "SNP" > "ICORN2_$i/iter.$i.General.stats"; awk '/^SNP$/,/^INS$/' $(find "$PWD/ICORN2_$i" -name "*General.stats" | grep -v iter) | sed "/SNP/d;/INS/d" | sort >> "ICORN2_$i/iter.$i.General.stats"
+		echo "INS" >> "ICORN2_$i/iter.$i.General.stats"; awk '/^INS$/,/^DEL$/' $(find "$PWD/ICORN2_$i" -name "*General.stats" | grep -v iter) | sed "/INS/d;/DEL/d" | sort >> "ICORN2_$i/iter.$i.General.stats"
+		echo "DEL" >> "ICORN2_$i/iter.$i.General.stats"; awk '/^DEL$/,/^HETERO$/' $(find "$PWD/ICORN2_$i" -name "*General.stats" | grep -v iter) | sed "/DEL/d;/HETERO/d" | sort >> "ICORN2_$i/iter.$i.General.stats"
+		echo "HETERO" >> "ICORN2_$i/iter.$i.General.stats"; awk '/^HETERO$/,/^Rej.SNP$/' $(find "$PWD/ICORN2_$i" -name "*General.stats" | grep -v iter) | sed "/HETERO/d;/Rej.SNP/d" | sort >> "ICORN2_$i/iter.$i.General.stats"
+		echo "Rej.SNP" >> "ICORN2_$i/iter.$i.General.stats"; awk '/^Rej.SNP$/,/^Rej.INS$/' $(find "$PWD/ICORN2_$i" -name "*General.stats" | grep -v iter) | sed "/Rej.SNP/d;/Rej.INS/d" | sort >> "ICORN2_$i/iter.$i.General.stats"
+		echo "Rej.INS" >> "ICORN2_$i/iter.$i.General.stats"; awk '/^Rej.INS$/,/^Rej.DEL$/' $(find "$PWD/ICORN2_$i" -name "*General.stats" | grep -v iter) | sed "/Rej.INS/d;/Rej.DEL/d" | sort >> "ICORN2_$i/iter.$i.General.stats"
+		echo "Rej.DEL" >> "ICORN2_$i/iter.$i.General.stats"; awk -v RS='(^|\n)Rej.DEL\n' 'END{printf "%s", $0}' $(find "$PWD/ICORN2_$i" -name "*General.stats" | grep -v iter) | sort >> "ICORN2_$i/iter.$i.General.stats"
+		echo "Current corrections:"; perl "$ICORN2_HOME/icorn2.collectResults.pl" .
+	else
+		echo -e "\nSome sequences were corrected with Pilon instead of snp-o-matic, global summary:"
+		for f in $(find "$PWD/ICORN2_$i" -name "*General.stats" | grep -v iter); do awk '/SNP|INS|DEL|HETERO|Rej.DEL|Rej.INS|Rej.SNP/ {category=$1; next} {sum[category]+=$2} END {for (k in sum) {print k, sum[k]}}' "$f"; done | awk '{sum[$1] += $2} END {for (k in sum) print "Corrected SNP-o-matic - " k, sum[k]}' | sort -k6
+		input=$(find "$PWD/ICORN2_$i" -name "*_pilon_log_out.txt" -exec grep -E "Corrected" {} + 2>/dev/null | sed 's,.*:,,g')
+		snps=$(echo "$input" | awk '{snps+=$2} END{print snps+0}' FS='[ ;]+' RS='\n')
+		ambiguous_bases=$(echo "$input" | awk '{amb+=$4} END{print amb+0}' FS='[ ;]+' RS='\n')
+		small_insertions=$(echo "$input" | awk '{ins+=$8} END{print ins+0}' FS='[ ;]+' RS='\n')
+		small_deletions=$(echo "$input" | awk '{del+=$14} END{print del+0}' FS='[ ;]+' RS='\n')
 		echo -e "Corrected Pilon - SNPs: $snps\nCorrected Pilon - Ambiguous bases: $ambiguous_bases\nCorrected Pilon - Small insertions: $small_insertions\nCorrected Pilon - Small deletions: $small_deletions\n"
 	fi
-	time2=`date +%s`
+	time2=$(date +%s)
 	echo -e "\nIteration $i DONE"
 	echo -e "Elapsed time (secs): $((time2-time1))"; echo -e "Elapsed time (hours): $(echo "scale=2; $((time2-time1))/3600" | bc -l)"
-	
- 	rm -rf $TMPDIR/*
-	rm $readRoot*
-	if [ $low_spa_mode == "yes" ]; then
-		rm -rf /dev/shm/ICORN2_$i
-		rm $(find . -name "*.dict")
-	fi 	
-done
-echo -e "\nDONE. Global submmary of corrections:"
-for f in $(find $PWD -name "*General.stats" | grep -v iter); do awk '/SNP|INS|DEL|HETERO|Rej.DEL|Rej.INS|Rej.SNP/ {category=$1; next} {sum[category]+=$2} END {for (i in sum) {print i, sum[i]}}' $f; done | awk '{sum[$1] += $2} END {for (i in sum) print "Corrected SNP-o-matic - " i, sum[i]}' | sort -k6
-input=$(find $PWD -name "*_pilon_log_out.txt" | xargs egrep "Corrected" | sed 's,.*:,,g')
-snps=$(echo "$input" | awk '{snps+=$2} END{print snps}' FS='[ ;]+' RS='\n')
-ambiguous_bases=$(echo "$input" | awk '{amb+=$4} END{print amb}' FS='[ ;]+' RS='\n')
-small_insertions=$(echo "$input" | awk '{ins+=$8} END{print ins}' FS='[ ;]+' RS='\n')
-small_deletions=$(echo "$input" | awk '{del+=$14} END{print del}' FS='[ ;]+' RS='\n')
-echo -e "Corrected Pilon - SNPs: $snps\nCorrected Pilon - Ambiguous bases: $ambiguous_bases\nCorrected Pilon - Small insertions: $small_insertions\nCorrected Pilon - Small deletions: $small_deletions\n"
 
-echo -e "\n\n\nTo look in into a correction, open the file ending with .1, .2, .3... in artemis and load the gff file onto it..."
+	rm -rf "${TMPDIR:?}"/*
+	if [ "$low_spa_mode" == "yes" ]; then
+		rm -rf "/dev/shm/ICORN2_$i"
+		find . -name "*.dict" -delete
+	fi
+done
+rm -rf "$tmp_dir"
+echo -e "\nDONE. Global summary of corrections:"
+for f in $(find "$PWD" -name "*General.stats" | grep -v iter); do awk '/SNP|INS|DEL|HETERO|Rej.DEL|Rej.INS|Rej.SNP/ {category=$1; next} {sum[category]+=$2} END {for (k in sum) {print k, sum[k]}}' "$f"; done | awk '{sum[$1] += $2} END {for (k in sum) print "Corrected SNP-o-matic - " k, sum[k]}' | sort -k6
+echo -e "\nTo inspect a correction in Artemis, open ICORN2.<assembly>.<iter> and load its GFF file."

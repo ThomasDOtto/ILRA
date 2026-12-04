@@ -1,45 +1,54 @@
 #!/bin/bash
+# Check step-specific software dependencies in PATH
 
-if [[ $debug == "all" || $debug == "step1" ]]; then
-	type ILRA.removesmalls.pl >/dev/null 2>&1 || { echo >&2 "I require the ILRA folder, all files within, the ILRA/bin subfolder, the ILRA/external_software subfolder... to be in the PATH. Aborting..."; exit 1; }
-	type assembly-stats >/dev/null 2>&1 || { echo >&2 "I require assembly-stats but it's not installed or available in the PATH. Aborting..."; exit 1; }	
-elif [[ $debug == "all" || $debug == "step2" ]]; then
-	type formatdb >/dev/null 2>&1 || { echo >&2 "I require formatdb but it's not installed or available in the PATH. Aborting..."; exit 1; }
-	type megablast >/dev/null 2>&1 || { echo >&2 "I require megablast but it's not installed or available in the PATH. Aborting..."; exit 1; }
-	type parallel >/dev/null 2>&1 || { echo >&2 "I require GNU's parallel but it's not installed or available in the PATH. Aborting..."; exit 1; }
-	type samtools >/dev/null 2>&1 || { echo >&2 "I require samtools but it's not installed or available in the PATH. Aborting..."; exit 1; }
-	type smalt >/dev/null 2>&1 || { echo >&2 "I require smalt but it's not installed or available in the PATH. Aborting..."; exit 1; }
- 	type time >/dev/null 2>&1 || { echo >&2 "I require time but it's not installed or available in the PATH. Aborting..."; exit 1; }
-elif [[ $debug == "all" || $debug == "step3" ]]; then
-	type abacas2.nonparallel.sh >/dev/null 2>&1 || { echo >&2 "I require ABACAS2 and its dependencies but something is not installed or available in the PATH. Aborting..."; exit 1; }
-	type fastaq >/dev/null 2>&1 || { echo >&2 "I require Fastaq but it's not installed or available in the PATH. Aborting..."; exit 1; }
-elif [[ $debug == "all" || $debug == "step4" ]]; then
-	type icorn2.serial_bowtie2.sh >/dev/null 2>&1 || { echo >&2 "I require iCORN2 and its dependencies but something is not installed or available in the PATH. Aborting..."; exit 1; }
-	type bowtie2 >/dev/null 2>&1 || { echo >&2 "I require Bowtie2 but it's not installed or available in the PATH. Aborting..."; exit 1; }
-	type java >/dev/null 2>&1 || { echo >&2 "I require java, particularly v1.7.0 for iCORN2, but it's not installed or available in the PATH. Aborting..."; exit 1; }
-elif [[ $debug == "all" || $debug == "step5" ]]; then
-	type winnowmap >/dev/null 2>&1 || { echo >&2 "I require winnowmap but it's not installed or available in the PATH. Aborting..."; exit 1; }
-	type meryl >/dev/null 2>&1 || { echo >&2 "I require meryl but it's not installed or available in the PATH. Aborting..."; exit 1; }
-	type circlator >/dev/null 2>&1 || { echo >&2 "I require Circlator but it's not installed or available in the PATH. Aborting..."; exit 1; }
-elif [[ $debug == "all" || $debug == "step6" ]]; then
-	type kraken2 >/dev/null 2>&1 || { echo >&2 "I require kraken2 but it's not installed or available in the PATH. Aborting..."; exit 1; }
-	type rextract >/dev/null 2>&1 || { echo >&2 "I require recentrifuge but it's not installed or available in the PATH. Aborting..."; exit 1; }
-	type fasta_to_fastq.pl >/dev/null 2>&1 || { echo >&2 "I require fasta_to_fastq.pl but it's not installed or available in the PATH. Aborting..."; exit 1; }
-        type vecscreen >/dev/null 2>&1 || { echo >&2 "I require vecscreen but it's not installed or available in the PATH. Aborting..."; exit 1; }
-        type VSlistTo1HitPerLine.sh >/dev/null 2>&1 || { echo >&2 "I require VSlistTo1HitPerLine.sh but it's not installed or available in the PATH. Aborting..."; exit 1; }
-        type blastdbcmd >/dev/null 2>&1 || { echo >&2 "I require blastdbcmd but it's not installed or available in the PATH. Aborting..."; exit 1; }
-        type blastn >/dev/null 2>&1 || { echo >&2 "I require blastn but it's not installed or available in the PATH. Aborting..."; exit 1; }
-        type bedtools >/dev/null 2>&1 || { echo >&2 "I require bedtools but it's not installed or available in the PATH. Aborting..."; exit 1; }
-elif [[ $debug == "all" || $debug == "step7" || $quality_step == "yes" ]]; then
-	type gtool.py >/dev/null 2>&1 || { echo >&2 "I require gtool.py but it's not installed or available in the PATH. Aborting..."; exit 1; }
-	type fastq-info.sh >/dev/null 2>&1 || { echo >&2 "I require fastq-info.sh but it's not installed or available in the PATH. Aborting..."; exit 1; }
-	type pigz >/dev/null 2>&1 || { echo >&2 "I require pigz but it's not installed or available in the PATH. Aborting..."; exit 1; }
-	type fastqc >/dev/null 2>&1 || { echo >&2 "I require fastqc but it's not installed or available in the PATH. Aborting..."; exit 1; }
-	type quast.py >/dev/null 2>&1 || { echo >&2 "I require quast but it's not installed or available in the PATH. Aborting..."; exit 1; }
-	type busco >/dev/null 2>&1 || { echo >&2 "I require busco but it's not installed or available in the PATH. Aborting..."; exit 1; }
-	type meryl >/dev/null 2>&1 || { echo >&2 "I require meryl but it's not installed or available in the PATH. Aborting..."; exit 1; }
-	type syri >/dev/null 2>&1 || { echo >&2 "I require syri but it's not installed or available in the PATH. Aborting..."; exit 1; }
-	type plotsr >/dev/null 2>&1 || { echo >&2 "I require plotsr but it's not installed or available in the PATH. Aborting..."; exit 1; }
-	type asm2stats.pl >/dev/null 2>&1 || { echo >&2 "I require asm2stats.pl but it's not installed or available in the PATH. Aborting..."; exit 1; }
-        type asm2stats.minmaxgc.pl >/dev/null 2>&1 || { echo >&2 "I require asm2stats.minmaxgc.pl but it's not installed or available in the PATH. Aborting..."; exit 1; }
-fi
+case "${1:-$debug}" in
+	step1)
+		for _t in ILRA.removesmalls.pl assembly-stats formatdb Rscript; do
+			command -v "$_t" >/dev/null 2>&1 || { echo >&2 "Error: '$_t' required for Step 1 is not in PATH. Aborting..."; exit 1; }
+		done ;;
+	step2|step2a|step2b)
+		for _t in formatdb megablast parallel samtools bedtools; do
+			command -v "$_t" >/dev/null 2>&1 || { echo >&2 "Error: '$_t' required for Step 2 is not in PATH. Aborting..."; exit 1; }
+		done
+		if [ "${perform_correction:-yes}" == "yes" ]; then
+			command -v smalt >/dev/null 2>&1 || { echo >&2 "Error: 'smalt' required for Step 2b is not in PATH. Aborting..."; exit 1; }
+		fi ;;
+	step3)
+		if [ "${doAbacas2:-0}" -eq 1 ]; then
+			for _t in abacas2.nonparallel.sh nucmer delta-filter show-coords fastaq; do
+				command -v "$_t" >/dev/null 2>&1 || { echo >&2 "Error: '$_t' required for Step 3 ABACAS2 is not in PATH. Aborting..."; exit 1; }
+			done
+		fi ;;
+	step4|step4i)
+		if [ "${perform_correction:-yes}" == "yes" ]; then
+			for _t in bowtie2 samtools java; do
+				command -v "$_t" >/dev/null 2>&1 || { echo >&2 "Error: '$_t' required for Step 4 is not in PATH. Aborting..."; exit 1; }
+			done
+			if [ "${pilon:-no}" == "yes" ]; then
+				command -v pilon >/dev/null 2>&1 || { echo >&2 "Error: 'pilon' required for Step 4 (-p yes) is not in PATH. Aborting..."; exit 1; }
+			else
+				command -v icorn2.serial_bowtie2.sh >/dev/null 2>&1 || { echo >&2 "Error: 'icorn2.serial_bowtie2.sh' is not in PATH. Aborting..."; exit 1; }
+			fi
+		fi ;;
+	step5)
+		if [ -n "${correctedReads:-}" ]; then
+			for _t in winnowmap meryl circlator samtools; do
+				command -v "$_t" >/dev/null 2>&1 || { echo >&2 "Error: '$_t' required for Step 5 Circlator is not in PATH. Aborting..."; exit 1; }
+			done
+		fi ;;
+	step6)
+		if [[ "${mode:-light}" == "taxon" || "${mode:-light}" == "both" ]]; then
+			for _t in kraken2 rcf taxonkit extract_kraken_reads.py; do
+				command -v "$_t" >/dev/null 2>&1 || { echo >&2 "Error: '$_t' required for Step 6 Kraken2 mode is not in PATH. Aborting..."; exit 1; }
+			done
+		fi
+		if [[ "${mode:-light}" == "blast" || "${mode:-light}" == "both" ]]; then
+			for _t in blastn blastdbcmd vecscreen VSlistTo1HitPerLine.sh bedtools; do
+				command -v "$_t" >/dev/null 2>&1 || { echo >&2 "Error: '$_t' required for Step 6 BLAST FCS mode is not in PATH. Aborting..."; exit 1; }
+			done
+		fi ;;
+	step7)
+		for _t in assembly-stats gtool.py pigz quast.py busco asm2stats.pl asm2stats.minmaxgc.pl; do
+			command -v "$_t" >/dev/null 2>&1 || { echo >&2 "Error: '$_t' required for Step 7 is not in PATH. Aborting..."; exit 1; }
+		done ;;
+esac
