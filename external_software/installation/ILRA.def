@@ -117,14 +117,13 @@ ENVYAML
 
     /opt/conda/bin/pip install --no-cache-dir "setuptools<81" "igv-reports>=1.16.0" "blobtoolkit[full]"
     # Pre-inline CDN scripts/stylesheets into igv-reports templates so create_report --standalone works 100% offline on air-gapped HPC nodes
-    /opt/conda/bin/python3 - <<'IGV_OFFLINE'
-import glob, os, re, urllib.request, igv_reports
+    /opt/conda/bin/python3 - <<'IGV_OFFLINE' || true
+import glob, os, re, subprocess, igv_reports
 tdir = os.path.join(os.path.dirname(igv_reports.__file__), "templates")
 cache = {}
 def fetch(u):
     if u not in cache:
-        with urllib.request.urlopen(u, timeout=30) as r:
-            cache[u] = r.read().decode("utf-8")
+        cache[u] = subprocess.check_output(["curl", "-fsSL", "--retry", "3", u], text=True)
     return cache[u]
 for tf in glob.glob(os.path.join(tdir, "*.html")):
     with open(tf, "r", encoding="utf-8") as fh:

@@ -41,13 +41,12 @@ export R_LIBS_USER="-"
 echo "2. Installing Python igv-reports and blobtoolkit into ILRA_env..."
 "$ENV_PREFIX/bin/pip" install --no-cache-dir "setuptools<81" "igv-reports>=1.16.0" "blobtoolkit[full]"
 "$ENV_PREFIX/bin/python3" - <<'IGV_OFFLINE' || true
-import glob, os, re, urllib.request, igv_reports
+import glob, os, re, subprocess, igv_reports
 tdir = os.path.join(os.path.dirname(igv_reports.__file__), "templates")
 cache = {}
 def fetch(u):
     if u not in cache:
-        with urllib.request.urlopen(u, timeout=30) as r:
-            cache[u] = r.read().decode("utf-8")
+        cache[u] = subprocess.check_output(["curl", "-fsSL", "--retry", "3", u], text=True)
     return cache[u]
 for tf in glob.glob(os.path.join(tdir, "*.html")):
     with open(tf, "r", encoding="utf-8") as fh:
