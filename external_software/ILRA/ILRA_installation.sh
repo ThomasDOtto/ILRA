@@ -40,6 +40,34 @@ export R_LIBS_USER="-"
 
 echo "2. Installing Python igv-reports and blobtoolkit into ILRA_env..."
 "$ENV_PREFIX/bin/pip" install --no-cache-dir "setuptools<81" "igv-reports>=1.16.0" "blobtoolkit[full]"
+"$ENV_PREFIX/bin/python3" - <<'IGV_OFFLINE' || true
+import glob, os, re, urllib.request, igv_reports
+tdir = os.path.join(os.path.dirname(igv_reports.__file__), "templates")
+cache = {}
+def fetch(u):
+    if u not in cache:
+        with urllib.request.urlopen(u, timeout=30) as r:
+            cache[u] = r.read().decode("utf-8")
+    return cache[u]
+for tf in glob.glob(os.path.join(tdir, "*.html")):
+    with open(tf, "r", encoding="utf-8") as fh:
+        lines = fh.readlines()
+    out, changed = [], False
+    for ln in lines:
+        m_js = re.search(r'<script[^>]+src="(https://[^"]+\.js)"[^>]*>\s*</script>', ln)
+        m_css = re.search(r'<link[^>]+href="(https://[^"]+\.css)"[^>]*/?>', ln)
+        if m_js:
+            out.append("<script>\n" + fetch(m_js.group(1)) + "\n</script>\n")
+            changed = True
+        elif m_css:
+            out.append("<style>\n" + fetch(m_css.group(1)) + "\n</style>\n")
+            changed = True
+        else:
+            out.append(ln)
+    if changed:
+        with open(tf, "w", encoding="utf-8") as fh:
+            fh.writelines(out)
+IGV_OFFLINE
 
 for ep in $(find "$ENV_PREFIX" -name "external_progs.py"); do
 	sed -i 's/Canu/[Cc]anu/g' "$ep" || true
