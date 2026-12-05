@@ -45,6 +45,9 @@ for ep in $(find "$ENV_PREFIX" -name "external_progs.py"); do
 	sed -i 's/Canu/[Cc]anu/g' "$ep" || true
 	sed -i "s/'nucmer': '3.1'/'nucmer': '0.0'/g" "$ep" || true
 done
+if [ -f "$ENV_PREFIX/bin/promer" ]; then
+	sed -i "s|@BIN_DIR|$ENV_PREFIX/bin|g; s|@LIBEXEC_DIR|$ENV_PREFIX/libexec/mummer|g; s|@LIB_DIR|$ENV_PREFIX/lib/mummer|g" "$ENV_PREFIX/bin/promer"
+fi
 
 echo "3. Building patched 64-bit zlib SNP-o-matic (findknownsnps)..."
 make -C "$EXTERNAL_SOFTWARE_DIR/snpomatic" clean

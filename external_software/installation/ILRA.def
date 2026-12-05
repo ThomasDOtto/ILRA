@@ -122,6 +122,9 @@ ENVYAML
         sed -i 's/Canu/[Cc]anu/g' "$ep" || true
         sed -i "s/'nucmer': '3.1'/'nucmer': '0.0'/g" "$ep" || true
     done
+    if [ -f /opt/conda/bin/promer ]; then
+        sed -i 's|@BIN_DIR|/opt/conda/bin|g; s|@LIBEXEC_DIR|/opt/conda/libexec/mummer|g; s|@LIB_DIR|/opt/conda/lib/mummer|g' /opt/conda/bin/promer
+    fi
 
     GATK_JAR=$(find /opt/conda/share -name "gatk-package-*-local.jar" 2>/dev/null | head -1)
     [ -n "$GATK_JAR" ] && ln -sf "$GATK_JAR" /opt/conda/share/gatk-local.jar
