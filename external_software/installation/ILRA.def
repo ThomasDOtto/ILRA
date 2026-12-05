@@ -78,7 +78,7 @@ dependencies:
   - fasta-splitter>=0.2.6
   - circlator>=1.5.5
   - canu>=2.2
-  - spades>=3.15.5
+  - spades>=3.15.5,<4.0
   - prodigal>=2.6.3
   - gatk4>=4.4.0.0
   - picard>=2.27.5
