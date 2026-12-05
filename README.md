@@ -57,11 +57,19 @@ cp scripts/config_template.yaml my_run.yaml
 
 ### 2. Validate inputs (including ENA/SRA accessions), databases, and tools (`-dry`)
 ```bash
+# Via Apptainer (recommended):
+apptainer exec -B /path/to/data:/path/to/data ILRA.sif ILRA.sh -options my_run.yaml -dry yes
+
+# Or directly with activated Conda fallback environment:
 ./ILRA.sh -options test_data/options_test.yaml -dry yes
 ```
 
 ### 3. Execute on bundled `test_data` (CLI flags override YAML values)
 ```bash
+# Via Apptainer (recommended):
+apptainer exec -B "$PWD":"$PWD" ILRA.sif ILRA.sh -options test_data/options_test.yaml -o "$PWD/ILRA_test_out" -t 8
+
+# Or directly:
 ./ILRA.sh -options test_data/options_test.yaml -o /path/to/ILRA_test_out -t 8
 ```
 
