@@ -6,30 +6,41 @@ set -e
 EXTERNAL_SOFTWARE_DIR=$(dirname "$( cd "$( dirname "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )")
 ILRA_ROOT=$(dirname "$EXTERNAL_SOFTWARE_DIR")
 ENV_PREFIX="$EXTERNAL_SOFTWARE_DIR/ILRA/ILRA_env"
+BWA3_PREFIX="$EXTERNAL_SOFTWARE_DIR/ILRA/ILRA_env_bwamem3"
 
 echo -e "\n=== ILRA v2.0 Single-Environment Conda Fallback Installer ==="
 echo -e "Target prefix: $ENV_PREFIX\n"
 
-if command -v mamba >/dev/null 2>&1; then
+if command -v micromamba >/dev/null 2>&1; then
+	CONDA_CMD="micromamba"
+elif command -v mamba >/dev/null 2>&1; then
 	CONDA_CMD="mamba"
 elif command -v conda >/dev/null 2>&1; then
 	CONDA_CMD="conda"
 else
-	echo "ERROR: Neither 'mamba' nor 'conda' was found in PATH. Please install Miniforge/Mamba or use Apptainer (ILRA.def)." >&2
+	echo "ERROR: None of 'micromamba', 'mamba', or 'conda' was found in PATH. Please install Miniforge/Mamba or use Apptainer (ILRA.def)." >&2
 	exit 1
 fi
 
 echo "1. Creating unified ILRA_env from external_software/ILRA/ILRA_env.yml..."
-"$CONDA_CMD" env create -y --prefix "$ENV_PREFIX" --file "$EXTERNAL_SOFTWARE_DIR/ILRA/ILRA_env.yml"
-"$CONDA_CMD" clean -afyq || true
+if [ "$CONDA_CMD" = "micromamba" ]; then
+	micromamba create -y -p "$ENV_PREFIX" -f "$EXTERNAL_SOFTWARE_DIR/ILRA/ILRA_env.yml"
+	micromamba create -y -p "$BWA3_PREFIX" -c conda-forge -c bioconda "bwa-mem3>=0.18.0"
+	micromamba clean --all --yes || true
+else
+	"$CONDA_CMD" env create -y --prefix "$ENV_PREFIX" --file "$EXTERNAL_SOFTWARE_DIR/ILRA/ILRA_env.yml"
+	"$CONDA_CMD" create -y --prefix "$BWA3_PREFIX" -c conda-forge -c bioconda "bwa-mem3>=0.18.0"
+	"$CONDA_CMD" clean -afyq || true
+fi
+ln -sf "$BWA3_PREFIX/bin/bwa-mem3" "$ENV_PREFIX/bin/bwa-mem3"
 
 export PATH="$ENV_PREFIX/bin:$PATH"
 export PYTHONNOUSERSITE=1
 export R_LIBS_USER="-"
 
-echo "2. Installing Bioconductor cogeqc and Python blobtoolkit into ILRA_env..."
+echo "2. Installing Bioconductor cogeqc into ILRA_env..."
 "$ENV_PREFIX/bin/Rscript" -e 'BiocManager::install("cogeqc", ask = FALSE, update = FALSE)'
-"$ENV_PREFIX/bin/pip" install --no-cache-dir "blobtoolkit[full]"
+"$ENV_PREFIX/bin/pip" install --no-cache-dir "igv-reports>=1.16.0" "blobtoolkit[full]"
 
 for ep in $(find "$ENV_PREFIX" -name "external_progs.py"); do
 	sed -i 's/Canu/[Cc]anu/g' "$ep" || true
@@ -50,13 +61,13 @@ make -C "$EXTERNAL_SOFTWARE_DIR/snpomatic" clean
 
 echo "4. Installing assembly-stats graphical Perl helpers & NGenomeSyn..."
 cd "$ENV_PREFIX/bin"
-wget -qO asm2stats.tar.gz https://github.com/rjchallis/assembly-stats/archive/refs/tags/17.02.tar.gz
+curl -fsSL --retry 5 https://github.com/rjchallis/assembly-stats/archive/refs/tags/17.02.tar.gz -o asm2stats.tar.gz
 tar -xzf asm2stats.tar.gz && rm -f asm2stats.tar.gz
 sed -i 's,/usr/bin/perl -w,/usr/bin/env perl,g' assembly-stats-17.02/pl/asm2stats.*
 chmod +x assembly-stats-17.02/pl/asm2stats.*
 ln -sf assembly-stats-17.02/pl/asm2stats.* .
 
-wget -qO ngsyn.tar.gz https://github.com/hewm2008/NGenomeSyn/archive/v1.41.tar.gz
+curl -fsSL --retry 5 https://github.com/hewm2008/NGenomeSyn/archive/v1.41.tar.gz -o ngsyn.tar.gz
 tar -xzf ngsyn.tar.gz && rm -f ngsyn.tar.gz
 sed -i 's,/usr/bin/perl -w,/usr/bin/env perl,g' NGenomeSyn-1.41/bin/* || true
 chmod -R +x NGenomeSyn-1.41/bin/*
@@ -72,13 +83,15 @@ PICARD_JAR_PATH=$(find "$ENV_PREFIX" -name "picard.jar" | head -1)
 [ -n "$PICARD_JAR_PATH" ] && ln -sf "$PICARD_JAR_PATH" picard.jar
 
 if [ ! -x "$EXTERNAL_SOFTWARE_DIR/iCORN2/jdk1.7.0_80/bin/java" ]; then
-	wget -qO jdk7.tar.gz https://repo.huaweicloud.com/java/jdk/7u80-b15/jdk-7u80-linux-x64.tar.gz
-	tar -xzf jdk7.tar.gz && rm -f jdk7.tar.gz
+	mkdir -p "$EXTERNAL_SOFTWARE_DIR/iCORN2/jdk1.7.0_80"
+	curl -fsSL --retry 5 https://repo.huaweicloud.com/java/jdk/7u80-b15/jdk-7u80-linux-x64.tar.gz -o jdk7.tar.gz
+	tar -xzf jdk7.tar.gz -C "$EXTERNAL_SOFTWARE_DIR/iCORN2/jdk1.7.0_80" --strip-components=1 && rm -f jdk7.tar.gz
 	chmod +x "$EXTERNAL_SOFTWARE_DIR/iCORN2/jdk1.7.0_80/bin/"*
 fi
 if [ ! -x "$EXTERNAL_SOFTWARE_DIR/iCORN2/jdk8u302-b08/bin/java" ]; then
-	wget -qO jdk8.tar.gz https://github.com/adoptium/temurin8-binaries/releases/download/jdk8u302-b08/OpenJDK8U-jdk_x64_linux_hotspot_8u302b08.tar.gz
-	tar -xzf jdk8.tar.gz && rm -f jdk8.tar.gz
+	mkdir -p "$EXTERNAL_SOFTWARE_DIR/iCORN2/jdk8u302-b08"
+	curl -fsSL --retry 5 https://github.com/adoptium/temurin8-binaries/releases/download/jdk8u302-b08/OpenJDK8U-jdk_x64_linux_hotspot_8u302b08.tar.gz -o jdk8.tar.gz
+	tar -xzf jdk8.tar.gz -C "$EXTERNAL_SOFTWARE_DIR/iCORN2/jdk8u302-b08" --strip-components=1 && rm -f jdk8.tar.gz
 	chmod +x "$EXTERNAL_SOFTWARE_DIR/iCORN2/jdk8u302-b08/bin/"*
 fi
 

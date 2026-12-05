@@ -1,5 +1,7 @@
 # Unified Single-Environment Conda Fallback for ILRA v2.0
 # (Primary recommended deployment is Apptainer: external_software/installation/ILRA.def)
+# Note: bwa-mem3>=0.18.0 is installed into an isolated helper prefix and linked into
+# ILRA_env/bin/bwa-mem3 by external_software/ILRA/ILRA_installation.sh to avoid htslib>=1.25 ABI pinning.
 name: ILRA_env
 channels:
   - conda-forge
@@ -8,14 +10,14 @@ dependencies:
   - python=3.11
   - pip
   - pyyaml
+  - jq
   - yq
-  - sphinx>=7.2
+  - sphinx>=7.2,<9.0
   - multiqc>=1.25
   - matplotlib-base>=3.8
   - pypdf>=4.0
   - assembly-stats>=1.0.1
   - blast>=2.15
-  - bwa-mem3>=0.18.0
   - bwa-mem2>=2.2.1
   - bowtie2>=2.5.4
   - bwa>=0.7.18
@@ -44,7 +46,7 @@ dependencies:
   - krakentools>=1.2
   - recentrifuge>=1.14
   - taxonkit>=0.18.0
-  - busco>=5.7.1
+  - busco>=5.7.1,<6.0
   - metaeuk>=6.a5d39d9
   - augustus>=3.5.0
   - quast>=5.3.0
@@ -52,7 +54,6 @@ dependencies:
   - plotsr>=1.1.1
   - tapestry>=1.0.0
   - artemis>=18.2.0
-  - igv-reports>=1.16.0
   - r-base>=4.3
   - r-ggplot2
   - r-scales
@@ -74,3 +75,6 @@ dependencies:
   - bc
   - time
   - gawk
+  - pip:
+      - "igv-reports>=1.16.0"
+      - "blobtoolkit[full]"

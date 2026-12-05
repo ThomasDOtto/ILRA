@@ -29,7 +29,7 @@ DPKGCFG
     apt-get install -qy --no-install-recommends \
         wget curl ca-certificates git locales time bc procps file \
         build-essential gcc g++ make zlib1g-dev libbz2-dev liblzma-dev \
-        pigz parallel unzip zip bzip2 xz-utils gawk
+        libgomp1 pigz parallel unzip zip bzip2 xz-utils gawk
 
     locale-gen en_US.UTF-8
     update-locale LANG=en_US.UTF-8
@@ -50,14 +50,14 @@ dependencies:
   - python=3.11
   - pip
   - pyyaml
+  - jq
   - yq
-  - sphinx>=7.2
+  - sphinx>=7.2,<9.0
   - multiqc>=1.25
   - matplotlib-base>=3.8
   - pypdf>=4.0
   - assembly-stats>=1.0.1
   - blast>=2.15
-  - bwa-mem3>=0.18.0
   - bwa-mem2>=2.2.1
   - bowtie2>=2.5.4
   - bwa>=0.7.18
@@ -86,7 +86,7 @@ dependencies:
   - krakentools>=1.2
   - recentrifuge>=1.14
   - taxonkit>=0.18.0
-  - busco>=5.7.1
+  - busco>=5.7.1,<6.0
   - metaeuk>=6.a5d39d9
   - augustus>=3.5.0
   - quast>=5.3.0
@@ -94,11 +94,12 @@ dependencies:
   - plotsr>=1.1.1
   - tapestry>=1.0.0
   - artemis>=18.2.0
-  - igv-reports>=1.16.0
   - r-base>=4.3
   - r-ggplot2
   - r-scales
   - r-reshape2
+  - r-writexl
+  - r-data.table
   - r-biocmanager
   - bioconductor-biostrings
   - perl>=5.32
@@ -109,17 +110,23 @@ dependencies:
 ENVYAML
 
     micromamba install -y -n base -f "$TMPDIR/ilra_v2_env.yml"
+    # Install bwa-mem3>=0.18.0 into an isolated prefix (links its own htslib>=1.25 via RPATH)
+    micromamba create -y -p /opt/bwa-mem3 -c conda-forge -c bioconda "bwa-mem3>=0.18.0"
+    ln -sf /opt/bwa-mem3/bin/bwa-mem3 /usr/local/bin/bwa-mem3
     micromamba clean --all --yes
     export PATH="/opt/conda/bin:$PATH"
 
     /opt/conda/bin/Rscript -e 'BiocManager::install("cogeqc", ask = FALSE, update = FALSE)'
-    /opt/conda/bin/pip install --no-cache-dir "blobtoolkit[full]"
+    /opt/conda/bin/pip install --no-cache-dir "igv-reports>=1.16.0" "blobtoolkit[full]"
 
     # Normalize Circlator external tool version checks for modern MUMmer4 / Canu
     for ep in $(find /opt/conda -name "external_progs.py"); do
         sed -i 's/Canu/[Cc]anu/g' "$ep" || true
         sed -i "s/'nucmer': '3.1'/'nucmer': '0.0'/g" "$ep" || true
     done
+
+    GATK_JAR=$(find /opt/conda/share -name "gatk-package-*-local.jar" 2>/dev/null | head -1)
+    [ -n "$GATK_JAR" ] && ln -sf "$GATK_JAR" /opt/conda/share/gatk-local.jar
 
     # --------------------------------------------------------------------------
     # 3. Legacy Java Runtimes Encapsulated Cleanly for iCORN2 (/opt/jdk7 & /opt/jdk8)
@@ -166,7 +173,11 @@ ENVYAML
             pipeline_commit=$(git -C /ILRA rev-parse HEAD 2>/dev/null || echo "container-build")
         fi
     else
-        pipeline_commit=$(git -C /ILRA rev-parse HEAD 2>/dev/null || echo "container-build")
+        if [ -s /ILRA/COMMIT ]; then
+            pipeline_commit=$(cat /ILRA/COMMIT)
+        else
+            pipeline_commit=$(git -C /ILRA rev-parse HEAD 2>/dev/null || echo "container-build")
+        fi
     fi
     echo "$pipeline_commit" > /ILRA/COMMIT
     echo "$pipeline_ref" > /ILRA/BUILD_REF
@@ -193,6 +204,7 @@ ENVYAML
     # --------------------------------------------------------------------------
     # 6. Cleanup Build Artifacts & Caches
     # --------------------------------------------------------------------------
+    apt-mark manual libgomp1 zlib1g libbz2-1.0 liblzma5
     apt-get purge -qy --auto-remove build-essential gcc g++ make git
     apt-get clean
     rm -rf /var/lib/apt/lists/* /root/.cache "$TMPDIR"
@@ -205,6 +217,7 @@ ENVYAML
     export R_LIBS=""
     export ICORN2_JAVA7="/opt/jdk7/bin/java"
     export ICORN2_JAVA8_HOME="/opt/jdk8"
+    export GATK_LOCAL_JAR="/opt/conda/share/gatk-local.jar"
     export PERL5LIB="/ILRA/external_software/ABACAS2:/ILRA/external_software/iCORN2"
     export PATH="/ILRA:/ILRA/bin:/ILRA/scripts:/ILRA/external_software:/ILRA/external_software/ABACAS2:/ILRA/external_software/iCORN2:/opt/conda/bin:/usr/local/bin:/usr/bin:/bin"
 
