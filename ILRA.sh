@@ -805,7 +805,7 @@ if [[ "$debug" == "all" || "$debug" == "step7" || "$quality_step" == "yes" ]]; t
 		if ls "$dir/0.Read_QC"/*fastqc.zip >/dev/null 2>&1; then
 			cp -f "$dir/0.Read_QC"/*fastqc.* "$PWD/" 2>/dev/null || true
 		else
-			fastqc "${illuminaReads}_1.fastq.gz" "${illuminaReads}_2.fastq.gz" -o "$PWD" --noextract -q -t "$cores"
+			fastqc --outdir "$PWD" -q -t "$cores" "${illuminaReads}_1.fastq.gz" "${illuminaReads}_2.fastq.gz"
 		fi
 	fi
 

@@ -38,9 +38,8 @@ export PATH="$ENV_PREFIX/bin:$PATH"
 export PYTHONNOUSERSITE=1
 export R_LIBS_USER="-"
 
-echo "2. Installing Bioconductor cogeqc into ILRA_env..."
-"$ENV_PREFIX/bin/Rscript" -e 'BiocManager::install("cogeqc", ask = FALSE, update = FALSE)'
-"$ENV_PREFIX/bin/pip" install --no-cache-dir "igv-reports>=1.16.0" "blobtoolkit[full]"
+echo "2. Installing Python igv-reports and blobtoolkit into ILRA_env..."
+"$ENV_PREFIX/bin/pip" install --no-cache-dir "setuptools<81" "igv-reports>=1.16.0" "blobtoolkit[full]"
 
 for ep in $(find "$ENV_PREFIX" -name "external_progs.py"); do
 	sed -i 's/Canu/[Cc]anu/g' "$ep" || true

@@ -78,7 +78,7 @@ if [ -n "$illumina_prefix" ] && [ -f "${illumina_prefix}_1.fastq.gz" ] && [ -f "
 		_augment_seqkit_tsv "$out_dir/0.Read_QC/illumina_seqkit_raw.tsv" "$out_dir/QC_and_others/tables/01_illumina_reads_qc.tsv"
 	fi
 	if command -v fastqc >/dev/null 2>&1; then
-		fastqc "${illumina_prefix}_1.fastq.gz" "${illumina_prefix}_2.fastq.gz" -o "$out_dir/0.Read_QC" --noextract -q -t "$cores" || true
+		fastqc --outdir "$out_dir/0.Read_QC" -q -t "$cores" "${illumina_prefix}_1.fastq.gz" "${illumina_prefix}_2.fastq.gz" || true
 	fi
 	if command -v fastp >/dev/null 2>&1; then
 		fp_threads=$(( cores > 16 ? 16 : cores ))

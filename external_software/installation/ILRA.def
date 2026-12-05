@@ -49,6 +49,7 @@ channels:
 dependencies:
   - python=3.11
   - pip
+  - setuptools<81
   - pyyaml
   - jq
   - yq
@@ -100,8 +101,6 @@ dependencies:
   - r-reshape2
   - r-writexl
   - r-data.table
-  - r-biocmanager
-  - bioconductor-biostrings
   - perl>=5.32
   - perl-svg
   - perl-gd
@@ -116,8 +115,7 @@ ENVYAML
     micromamba clean --all --yes
     export PATH="/opt/conda/bin:$PATH"
 
-    /opt/conda/bin/Rscript -e 'BiocManager::install("cogeqc", ask = FALSE, update = FALSE)'
-    /opt/conda/bin/pip install --no-cache-dir "igv-reports>=1.16.0" "blobtoolkit[full]"
+    /opt/conda/bin/pip install --no-cache-dir "setuptools<81" "igv-reports>=1.16.0" "blobtoolkit[full]"
 
     # Normalize Circlator external tool version checks for modern MUMmer4 / Canu
     for ep in $(find /opt/conda -name "external_progs.py"); do
@@ -189,7 +187,7 @@ ENVYAML
     cp -f /ILRA/external_software/snpomatic/findknownsnps /usr/local/bin/findknownsnps
     make -C /ILRA/external_software/snpomatic clean
 
-    PICARD_JAR_PATH=$(find /opt/conda -name "picard.jar" | head -1)
+    PICARD_JAR_PATH=$(find /opt/conda/share -name "picard.jar" | head -1)
     [ -n "$PICARD_JAR_PATH" ] && ln -sf "$PICARD_JAR_PATH" /ILRA/external_software/iCORN2/picard.jar
     ln -sf /opt/jdk7 /ILRA/external_software/iCORN2/jdk1.7.0_80
     ln -sf /opt/jdk8 /ILRA/external_software/iCORN2/jdk8u302-b08

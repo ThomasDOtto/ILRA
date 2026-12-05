@@ -9,6 +9,7 @@ channels:
 dependencies:
   - python=3.11
   - pip
+  - setuptools<81
   - pyyaml
   - jq
   - yq
