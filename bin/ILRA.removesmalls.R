@@ -10,8 +10,13 @@ contigs_short <- unlist(strsplit(contigs_short, "|", fixed = TRUE))
 contigs_short <- contigs_short[trimws(contigs_short) != ""]
 
 setwd(path)
-data <- read.table("Contigs_length.txt", header = FALSE, stringsAsFactors = FALSE)
-colnames(data) <- c("Contig", "Value")
+data <- read.table("Contigs_length.txt", header = FALSE, sep = "\t", quote = "", comment.char = "", stringsAsFactors = FALSE)
+data <- data.frame(
+  Contig = sub("[[:space:]].*$", "", trimws(as.character(data[[1]]))),
+  Value  = suppressWarnings(as.numeric(data[[ncol(data)]])),
+  stringsAsFactors = FALSE
+)
+data <- data[!is.na(data$Value), , drop = FALSE]
 
 plot_dist <- function(df, pdf_lin, pdf_log) {
   if (nrow(df) == 0) return(invisible(NULL))
