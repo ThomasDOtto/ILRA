@@ -38,8 +38,10 @@ export PATH="$ENV_PREFIX/bin:$PATH"
 export PYTHONNOUSERSITE=1
 export R_LIBS_USER="-"
 
-echo "2. Installing Python igv-reports and blobtoolkit into ILRA_env..."
-"$ENV_PREFIX/bin/pip" install --no-cache-dir "setuptools<81" "igv-reports>=1.16.0" "blobtoolkit[full]"
+echo "2. Installing Python igv-reports and lightweight headless blobtoolkit into ILRA_env..."
+"$ENV_PREFIX/bin/pip" install --no-cache-dir "setuptools<81" "igv-reports>=1.16.0" "blobtk>=0.5" \
+	docopt fastjsonschema psutil tolkein tqdm ujson
+"$ENV_PREFIX/bin/pip" install --no-cache-dir --no-deps "blobtoolkit>=4.3.0"
 "$ENV_PREFIX/bin/python3" - <<'IGV_OFFLINE' || true
 import glob, os, re, subprocess, igv_reports
 tdir = os.path.join(os.path.dirname(igv_reports.__file__), "templates")
@@ -103,7 +105,7 @@ chmod -R +x NGenomeSyn-1.41/bin/*
 ln -sf NGenomeSyn-1.41/bin/GetTwoGenomeSyn.pl .
 ln -sf NGenomeSyn-1.41/bin/NGenomeSyn .
 
-echo "5. Configuring iCORN2 links & isolated Java 7 / Java 8 runtimes..."
+echo "5. Configuring iCORN2 links & minimal isolated JRE 7 runtime (GATK4/Picard/Artemis share ILRA_env OpenJDK 17)..."
 cd "$EXTERNAL_SOFTWARE_DIR/iCORN2"
 ln -sf "$ENV_PREFIX/bin/fasta-splitter" fasta-splitter
 ln -sf "$ENV_PREFIX/bin/gatk" gatk
@@ -112,16 +114,12 @@ PICARD_JAR_PATH=$(find "$ENV_PREFIX" -name "picard.jar" | head -1)
 [ -n "$PICARD_JAR_PATH" ] && ln -sf "$PICARD_JAR_PATH" picard.jar
 
 if [ ! -x "$EXTERNAL_SOFTWARE_DIR/iCORN2/jdk1.7.0_80/bin/java" ]; then
-	mkdir -p "$EXTERNAL_SOFTWARE_DIR/iCORN2/jdk1.7.0_80"
+	mkdir -p "$EXTERNAL_SOFTWARE_DIR/iCORN2/.jdk7_tmp" "$EXTERNAL_SOFTWARE_DIR/iCORN2/jdk1.7.0_80"
 	curl -fsSL --retry 5 https://repo.huaweicloud.com/java/jdk/7u80-b15/jdk-7u80-linux-x64.tar.gz -o jdk7.tar.gz
-	tar -xzf jdk7.tar.gz -C "$EXTERNAL_SOFTWARE_DIR/iCORN2/jdk1.7.0_80" --strip-components=1 && rm -f jdk7.tar.gz
+	tar -xzf jdk7.tar.gz -C "$EXTERNAL_SOFTWARE_DIR/iCORN2/.jdk7_tmp" --strip-components=1 && rm -f jdk7.tar.gz
+	mv "$EXTERNAL_SOFTWARE_DIR/iCORN2/.jdk7_tmp/jre/"* "$EXTERNAL_SOFTWARE_DIR/iCORN2/jdk1.7.0_80/"
+	rm -rf "$EXTERNAL_SOFTWARE_DIR/iCORN2/.jdk7_tmp" "$EXTERNAL_SOFTWARE_DIR/iCORN2/jdk1.7.0_80/plugin"
 	chmod +x "$EXTERNAL_SOFTWARE_DIR/iCORN2/jdk1.7.0_80/bin/"*
-fi
-if [ ! -x "$EXTERNAL_SOFTWARE_DIR/iCORN2/jdk8u302-b08/bin/java" ]; then
-	mkdir -p "$EXTERNAL_SOFTWARE_DIR/iCORN2/jdk8u302-b08"
-	curl -fsSL --retry 5 https://github.com/adoptium/temurin8-binaries/releases/download/jdk8u302-b08/OpenJDK8U-jdk_x64_linux_hotspot_8u302b08.tar.gz -o jdk8.tar.gz
-	tar -xzf jdk8.tar.gz -C "$EXTERNAL_SOFTWARE_DIR/iCORN2/jdk8u302-b08" --strip-components=1 && rm -f jdk8.tar.gz
-	chmod +x "$EXTERNAL_SOFTWARE_DIR/iCORN2/jdk8u302-b08/bin/"*
 fi
 
 chmod +x "$ILRA_ROOT/ILRA.sh" "$ILRA_ROOT/bin/"* "$ILRA_ROOT/scripts/"* \

@@ -982,14 +982,23 @@ if [[ "$debug" == "all" || "$debug" == "step7" || "$quality_step" == "yes" ]]; t
 
 	if command -v blobtools >/dev/null 2>&1; then
 		mkdir -p "$dir/7.Stats/blobdir_results"; cd "$dir/7.Stats/blobdir_results" || exit 1
-		busco_tsv=$(find ../busco_results/ -path "*${name}*" -name "full_table.tsv" | grep -v auto_lineage | head -1)
-		[ -z "$busco_tsv" ] && busco_tsv=$(find ../busco_results/ -name "full_table.tsv" | head -1)
+		busco_tsv=""
+		if [ -d "../busco_results/${name}" ]; then
+			busco_tsv=$(find "../busco_results/${name}" -name "full_table.tsv" | grep -v auto_lineage | head -1)
+		fi
+		[ -z "$busco_tsv" ] && busco_tsv=$(find ../busco_results/ -path "*${name}*" -name "full_table.tsv" | grep -v "_preILRA/" | grep -v auto_lineage | head -1)
 		if [ -n "$busco_tsv" ]; then
 			blobtools create --fasta "$dir/$name.ILRA.fasta" --busco "$busco_tsv" "$PWD" &> blobtools.log || true
 		else
 			blobtools create --fasta "$dir/$name.ILRA.fasta" "$PWD" &> blobtools.log || true
 		fi
-		[ -f "$PWD/meta.json" ] && blobtools view --plot --view snail "$PWD" &>> blobtools.log || true
+		if [ -f "$PWD/meta.json" ]; then
+			python3 -c '
+from blobtk import plot
+plot.snail(blobdir=".", output="blobdir_results.snail.png")
+plot.snail(blobdir=".", output="blobdir_results.snail.svg")
+' &>> blobtools.log || blobtools view --plot --view snail "$PWD" &>> blobtools.log || true
+		fi
 	fi
 
 	# Tapestry telomere & long-read coverage viewer (reuses converted tmp_quast_lr if already created)

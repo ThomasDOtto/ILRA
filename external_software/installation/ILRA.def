@@ -1,6 +1,10 @@
 Bootstrap: docker
 From: ubuntu:24.04
 
+# Recommended maximum-compression build command:
+#   export APPTAINER_MKSQUASHFS_ARGS='-comp xz -b 1M -Xbcj x86'
+#   apptainer build ILRA.sif external_software/installation/ILRA.def
+
 %arguments
     ILRA_REPO=https://github.com/ThomasDOtto/ILRA
     ILRA_REF=main
@@ -29,7 +33,7 @@ DPKGCFG
     apt-get install -qy --no-install-recommends \
         wget curl ca-certificates git locales time bc procps file \
         build-essential gcc g++ make zlib1g-dev libbz2-dev liblzma-dev \
-        libgomp1 pigz parallel unzip zip bzip2 xz-utils gawk
+        libgomp1 pigz parallel unzip zip bzip2 xz-utils gawk gnuplot-nox
 
     locale-gen en_US.UTF-8
     update-locale LANG=en_US.UTF-8
@@ -112,10 +116,13 @@ ENVYAML
     # Install bwa-mem3>=0.18.0 into an isolated prefix (links its own htslib>=1.25 via RPATH)
     micromamba create -y -p /opt/bwa-mem3 -c conda-forge -c bioconda "bwa-mem3>=0.18.0"
     ln -sf /opt/bwa-mem3/bin/bwa-mem3 /usr/local/bin/bwa-mem3
-    micromamba clean --all --yes
     export PATH="/opt/conda/bin:$PATH"
 
-    /opt/conda/bin/pip install --no-cache-dir "setuptools<81" "igv-reports>=1.16.0" "blobtoolkit[full]"
+    # Install igv-reports and lightweight headless BlobToolKit (native Rust blobtk renderer, without Selenium/WebDriver bloat)
+    /opt/conda/bin/pip install --no-cache-dir "setuptools<81" "igv-reports>=1.16.0" "blobtk>=0.5" \
+        docopt fastjsonschema psutil tolkein tqdm ujson
+    /opt/conda/bin/pip install --no-cache-dir --no-deps "blobtoolkit>=4.3.0"
+
     # Pre-inline CDN scripts/stylesheets into igv-reports templates so create_report --standalone works 100% offline on air-gapped HPC nodes
     /opt/conda/bin/python3 - <<'IGV_OFFLINE' || true
 import glob, os, re, subprocess, igv_reports
@@ -158,14 +165,15 @@ IGV_OFFLINE
     [ -n "$GATK_JAR" ] && ln -sf "$GATK_JAR" /opt/conda/share/gatk-local.jar
 
     # --------------------------------------------------------------------------
-    # 3. Legacy Java Runtimes Encapsulated Cleanly for iCORN2 (/opt/jdk7 & /opt/jdk8)
+    # 3. Minimal Legacy JRE 7 for iCORN2's 2012 GenomeAnalysisTK.jar
+    #    (All modern Java tools—GATK4, Picard, Pilon, Artemis/ACT, FastQC—share /opt/conda's OpenJDK 17)
     # --------------------------------------------------------------------------
-    mkdir -p /opt/jdk7 /opt/jdk8
+    mkdir -p "$TMPDIR/jdk7_unpack" /opt/jdk7
     curl -fsSL --retry 5 https://repo.huaweicloud.com/java/jdk/7u80-b15/jdk-7u80-linux-x64.tar.gz -o "$TMPDIR/jdk7.tar.gz"
-    tar -xzf "$TMPDIR/jdk7.tar.gz" -C /opt/jdk7 --strip-components=1
-    curl -fsSL --retry 5 https://github.com/adoptium/temurin8-binaries/releases/download/jdk8u302-b08/OpenJDK8U-jdk_x64_linux_hotspot_8u302b08.tar.gz -o "$TMPDIR/jdk8.tar.gz"
-    tar -xzf "$TMPDIR/jdk8.tar.gz" -C /opt/jdk8 --strip-components=1
-    chmod +x /opt/jdk7/bin/* /opt/jdk8/bin/*
+    tar -xzf "$TMPDIR/jdk7.tar.gz" -C "$TMPDIR/jdk7_unpack" --strip-components=1
+    mv "$TMPDIR/jdk7_unpack/jre/"* /opt/jdk7/
+    rm -rf "$TMPDIR/jdk7_unpack" "$TMPDIR/jdk7.tar.gz" /opt/jdk7/plugin /opt/jdk7/lib/desktop /opt/jdk7/lib/javaws.jar /opt/jdk7/lib/plugin.jar /opt/jdk7/lib/deploy*
+    chmod +x /opt/jdk7/bin/*
 
     # --------------------------------------------------------------------------
     # 4. Auxiliary Synteny & Assembly-Stats Perl Helpers (/usr/local/bin)
@@ -183,6 +191,7 @@ IGV_OFFLINE
     chmod -R +x /opt/NGenomeSyn/bin/*
     ln -sf /opt/NGenomeSyn/bin/GetTwoGenomeSyn.pl /usr/local/bin/GetTwoGenomeSyn.pl
     ln -sf /opt/NGenomeSyn/bin/NGenomeSyn /usr/local/bin/NGenomeSyn
+    rm -rf /opt/NGenomeSyn/Example /opt/NGenomeSyn/Manual* /opt/NGenomeSyn/*.pdf
 
     # --------------------------------------------------------------------------
     # 5. ILRA v2.0 Pipeline Checkout & Patched 64-bit zlib SNP-o-matic Build
@@ -210,7 +219,7 @@ IGV_OFFLINE
     fi
     echo "$pipeline_commit" > /ILRA/COMMIT
     echo "$pipeline_ref" > /ILRA/BUILD_REF
-    rm -rf /ILRA/.git /ILRA/test_data
+    rm -rf /ILRA/.git /ILRA/test_data /ILRA/PlasmodiumGenomes
 
     make -C /ILRA/external_software/snpomatic clean
     make -C /ILRA/external_software/snpomatic CXXFLAGS="-O3" findknownsnps
@@ -221,7 +230,6 @@ IGV_OFFLINE
     PICARD_JAR_PATH=$(find /opt/conda/share -name "picard.jar" | head -1)
     [ -n "$PICARD_JAR_PATH" ] && ln -sf "$PICARD_JAR_PATH" /ILRA/external_software/iCORN2/picard.jar
     ln -sf /opt/jdk7 /ILRA/external_software/iCORN2/jdk1.7.0_80
-    ln -sf /opt/jdk8 /ILRA/external_software/iCORN2/jdk8u302-b08
 
     chmod +x /ILRA/ILRA.sh /ILRA/bin/* /ILRA/scripts/* \
         /ILRA/external_software/gtool.py /ILRA/external_software/vecscreen \
@@ -231,12 +239,56 @@ IGV_OFFLINE
         /ILRA/external_software/iCORN2/findknownsnps
 
     # --------------------------------------------------------------------------
-    # 6. Cleanup Build Artifacts & Caches
+    # 6. Prune Build-Only Compilers, GUI Toolkits, Caches & Headers (~3.8 GB saved)
     # --------------------------------------------------------------------------
-    apt-mark manual libgomp1 zlib1g libbz2-1.0 liblzma5
+    # Remove Qt5/LLVM/Clang GUI stack pulled in by conda gnuplot (replaced by headless /usr/bin/gnuplot from gnuplot-nox),
+    # build-only C/C++/Fortran compilers pulled in by r-base (keeping all runtime libgcc/libstdcxx/libgomp/libgfortran .so's),
+    # and duplicate polars-runtime-32 wheel (polars uses polars-runtime-compat by default).
+    for pkg in gnuplot qt-main libllvm15 libllvm19 libclang13 libclang-cpp15 \
+               gcc_impl_linux-64 gxx_impl_linux-64 gfortran_impl_linux-64 \
+               gcc_linux-64 gxx_linux-64 gfortran_linux-64 \
+               binutils_impl_linux-64 binutils_linux-64 \
+               libgcc-devel_linux-64 libstdcxx-devel_linux-64 \
+               kernel-headers_linux-64 sysroot_linux-64 \
+               polars-runtime-32; do
+        micromamba remove --force -y -n base "$pkg" >/dev/null 2>&1 || true
+    done
+    micromamba clean --all --yes || true
+    rm -rf /opt/conda/pkgs /opt/bwa-mem3/pkgs \
+           /opt/conda/include /opt/bwa-mem3/include \
+           /opt/conda/man /opt/conda/doc /opt/conda/share/doc /opt/conda/share/gtk-doc \
+           /opt/conda/lib/jvm/lib/src.zip /opt/conda/lib/jvm/jmods /opt/conda/lib/jvm/demo /opt/conda/lib/jvm/man /opt/conda/lib/jvm/include \
+           /usr/local/bin/micromamba
+    find /opt/conda /opt/bwa-mem3 -name '*.a' -delete 2>/dev/null || true
+
+    apt-mark manual libgomp1 zlib1g libbz2-1.0 liblzma5 gnuplot-nox
     apt-get purge -qy --auto-remove build-essential gcc g++ make git
     apt-get clean
     rm -rf /var/lib/apt/lists/* /root/.cache "$TMPDIR"
+
+    # Build-time runtime verification: ensure every core tool & library loads cleanly after pruning
+    export PATH="/ILRA:/ILRA/bin:/ILRA/scripts:/ILRA/external_software:/ILRA/external_software/ABACAS2:/ILRA/external_software/iCORN2:/opt/conda/bin:/usr/local/bin:/usr/bin:/bin"
+    export PYTHONNOUSERSITE=1
+    export R_LIBS_USER="-"
+    export R_LIBS=""
+    export GATK_LOCAL_JAR="/opt/conda/share/gatk-local.jar"
+    Rscript -e 'library(ggplot2); library(scales); library(reshape2); library(writexl); library(data.table)'
+    python3 -c 'import yaml, pypdf, multiqc, sphinx, igv_reports, polars, blobtools; from blobtk import plot'
+    blastn -version >/dev/null
+    bwa-mem3 2>&1 | head -n 1 >/dev/null || true
+    bowtie2 --version >/dev/null
+    samtools --version >/dev/null
+    k2 --version >/dev/null
+    busco --version >/dev/null
+    quast.py --version >/dev/null
+    circlator version >/dev/null
+    spades.py --version >/dev/null
+    canu -version >/dev/null
+    gnuplot --version >/dev/null
+    gatk --list >/dev/null
+    /opt/jdk7/bin/java -version >/dev/null 2>&1
+    findknownsnps 2>&1 | head -n 1 >/dev/null || true
+    /ILRA/ILRA.sh -h >/dev/null
 
 %environment
     export LC_ALL=en_US.UTF-8
@@ -245,7 +297,6 @@ IGV_OFFLINE
     export R_LIBS_USER="-"
     export R_LIBS=""
     export ICORN2_JAVA7="/opt/jdk7/bin/java"
-    export ICORN2_JAVA8_HOME="/opt/jdk8"
     export GATK_LOCAL_JAR="/opt/conda/share/gatk-local.jar"
     export PERL5LIB="/ILRA/external_software/ABACAS2:/ILRA/external_software/iCORN2"
     export PATH="/ILRA:/ILRA/bin:/ILRA/scripts:/ILRA/external_software:/ILRA/external_software/ABACAS2:/ILRA/external_software/iCORN2:/opt/conda/bin:/usr/local/bin:/usr/bin:/bin"

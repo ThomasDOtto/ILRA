@@ -34,6 +34,7 @@
 ### Option A — Apptainer Container (Recommended)
 
 ```bash
+export APPTAINER_MKSQUASHFS_ARGS='-comp xz -b 1M -Xbcj x86'
 apptainer build ILRA.sif external_software/installation/ILRA.def 2>&1 | tee ILRA.sif.build.log
 ```
 
