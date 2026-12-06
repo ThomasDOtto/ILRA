@@ -940,7 +940,7 @@ if [[ "$debug" == "all" || "$debug" == "step7" || "$quality_step" == "yes" ]]; t
 			rm -rf merylDB plotsr_fix.bam
 		fi
 
-		# NGenomeSyn multi-contig synteny
+		# NGenomeSyn multi-contig synteny (pre-filtered via single multithreaded minimap2 pass to skip O(N*M) non-syntenic spawns)
 		ngsyn_bin=""
 		if command -v GetTwoGenomeSyn.pl >/dev/null 2>&1; then
 			_w=$(command -v GetTwoGenomeSyn.pl)
@@ -954,19 +954,23 @@ if [[ "$debug" == "all" || "$debug" == "step7" || "$quality_step" == "yes" ]]; t
 			mkdir -p "$dir/7.Stats/NGenomeSyn"; cd "$dir/7.Stats/NGenomeSyn" || exit 1
 			awk '{ if (substr($0, 1, 1)==">") {sub(/[[:space:]].*/, "", $0); filename=(substr($0,2) "_first.fa")} print $0 >> filename; close(filename) }' "../../$name.ILRA.fasta"
 			awk '{ if (substr($0, 1, 1)==">") {sub(/[[:space:]].*/, "", $0); filename=(substr($0,2) "_second.fa")} print $0 >> filename; close(filename) }' "$reference"
-			for f1 in ./*_first.fa; do
-				[ -f "$f1" ] || continue
-				f1_b=$(basename "$f1")
-				len1=$(assembly-stats "$f1" | grep sum | sed 's/^sum = //;s/, .*//')
-				for f2 in ./*_second.fa; do
-					[ -f "$f2" ] || continue
-					f2_b=$(basename "$f2")
-					len2=$(assembly-stats "$f2" | grep sum | sed 's/^sum = //;s/, .*//')
-					perl "$ngsyn_bin" -InGenomeA "$f1_b" -InGenomeB "$f2_b" -OutPrefix "${f1_b%.*}vs${f2_b%.*}" \
-						-MappingBin minimap2 -MinAlgLen "$ngenomesyn_min_len" -MinLenA "$len1" -MinLenB "$len2" -NumThreads "$cores" &>> GetTwoGenomeSyn.pl_log_out.txt || true
-				done
-			done
-			rm -f ./*.fa
+			minimap2 -x asm20 -t "$cores" "$reference" "../../$name.ILRA.fasta" 2>> GetTwoGenomeSyn.pl_log_out.txt \
+				| awk -v ml="$ngenomesyn_min_len" '$10 >= ml || $11 >= ml {print $1"\t"$6}' | sort -u > .syntenic_pairs.tsv
+			if [ -s .syntenic_pairs.tsv ]; then
+				ng_threads=$(( cores / (blocks_size > 0 ? blocks_size : 1) ))
+				[ "$ng_threads" -lt 1 ] && ng_threads=1
+				export ngsyn_bin ngenomesyn_min_len ng_threads
+				parallel --colsep '\t' -j "$blocks_size" '
+					f1="{1}_first.fa"; f2="{2}_second.fa"
+					if [ -f "$f1" ] && [ -f "$f2" ]; then
+						len1=$(assembly-stats "$f1" | grep sum | sed "s/^sum = //;s/, .*//")
+						len2=$(assembly-stats "$f2" | grep sum | sed "s/^sum = //;s/, .*//")
+						perl "$ngsyn_bin" -InGenomeA "$f1" -InGenomeB "$f2" -OutPrefix "${f1%.*}vs${f2%.*}" \
+							-MappingBin minimap2 -MinAlgLen "$ngenomesyn_min_len" -MinLenA "$len1" -MinLenB "$len2" -NumThreads "$ng_threads" &>> GetTwoGenomeSyn.pl_log_out.txt || true
+					fi
+				' :::: .syntenic_pairs.tsv
+			fi
+			rm -f ./*.fa .syntenic_pairs.tsv
 			tar -cf NGenomeSyn_full_out.tar . &>> GetTwoGenomeSyn.pl_log_out.txt || true
 			find . -maxdepth 1 -type f ! -name "*.png" ! -name "*.pdf" ! -name "*.svg" ! -name "*.tar" ! -name "*_log_out.txt" -delete 2>/dev/null || true
 		fi
