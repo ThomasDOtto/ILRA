@@ -677,8 +677,18 @@ else
 fi
 
 java_mem_num=${java_memory%[gGmM]}
-java_xms=$(( java_mem_num < 5 ? 1 : 5 ))
-export _JAVA_OPTIONS="-Xms${java_xms}g -Xmx${java_memory}"
+java_mem_unit=${java_memory: -1}
+if [[ "$java_mem_unit" == "m" || "$java_mem_unit" == "M" ]]; then
+	java_mem_mb=$java_mem_num
+else
+	java_mem_mb=$(( java_mem_num * 1024 ))
+fi
+[ "$java_mem_mb" -lt 256 ] && java_mem_mb=256 && java_memory="256m"
+java_xms_mb=$(( java_mem_mb / 4 ))
+[ "$java_xms_mb" -gt 4096 ] && java_xms_mb=4096
+[ "$java_xms_mb" -lt 128 ] && java_xms_mb=128
+[ "$java_xms_mb" -gt "$java_mem_mb" ] && java_xms_mb=$java_mem_mb
+export _JAVA_OPTIONS="-Xms${java_xms_mb}m -Xmx${java_memory}"
 export ICORN2_MIN_QUAL="$icorn2_min_qual"
 export ICORN2_MAX_CONTIG_SIZE="$icorn2_max_contig_size"
 export ICORN2_COMPRESSION_LEVEL="$compression_level"

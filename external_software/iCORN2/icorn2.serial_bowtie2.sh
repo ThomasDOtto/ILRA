@@ -21,9 +21,19 @@ low_spa_mode=${11}
 export seq_parts
 
 java_memory_num=${java_memory%[gGmM]}
-[ -z "$java_memory_num" ] && java_memory_num=16
-xms_init=$(( java_memory_num < 10 ? 1 : 10 ))
-export _JAVA_OPTIONS="-Xms${xms_init}g -Xmx$java_memory"
+java_memory_unit=${java_memory: -1}
+[ -z "$java_memory_num" ] && java_memory_num=16 && java_memory_unit="g"
+if [[ "$java_memory_unit" == "m" || "$java_memory_unit" == "M" ]]; then
+	java_memory_mb=$java_memory_num
+else
+	java_memory_mb=$(( java_memory_num * 1024 ))
+fi
+[ "$java_memory_mb" -lt 256 ] && java_memory_mb=256 && java_memory="256m"
+xms_init_mb=$(( java_memory_mb / 4 ))
+[ "$xms_init_mb" -gt 4096 ] && xms_init_mb=4096
+[ "$xms_init_mb" -lt 128 ] && xms_init_mb=128
+[ "$xms_init_mb" -gt "$java_memory_mb" ] && xms_init_mb=$java_memory_mb
+export _JAVA_OPTIONS="-Xms${xms_init_mb}m -Xmx$java_memory"
 
 echo -e "We are automatically setting ICORN2_HOME to:"
 ICORN2_HOME=$( cd "$( dirname "${BASH_SOURCE[0]}" )" &> /dev/null && pwd ); export ICORN2_HOME
@@ -198,20 +208,28 @@ for ((i=start; i<=end; i++)); do
 	fi
 	cd ../ || exit 1
 
-	# Merge split parts (supports both iCORN2 .fa.<i+1> inside *.out and Pilon *_pilon.fa.<i+1>.tmp)
-	cat $(find "$PWD/ICORN2_$i" \( -name "*.fa.$((i+1))" -o -name "*_pilon.fa.$((i+1)).tmp" \) | sort) \
+	# Merge split parts safely (never invoke 'cat' or 'awk' with zero file arguments, which would hang reading stdin!)
+	mapfile -t _merged_parts < <(find "$PWD/ICORN2_$i" \( -name "*.fa.$((i+1))" -o -name "*_pilon.fa.$((i+1)).tmp" \) | sort)
+	if [ "${#_merged_parts[@]}" -eq 0 ]; then
+		echo -e "\nERROR: Iteration $i produced 0 corrected contig files inside $PWD/ICORN2_$i (check $PWD/ICORN2_$i/*.snpcall.correction.log)." >&2
+		exit 1
+	fi
+	cat "${_merged_parts[@]}" \
 		| awk '{if(NR==1) {print $0} else {if($0 ~ /^>/) {print "\n"$0} else {printf $0}}}' > "ICORN2.$refRoot.$((i+1))"
 	find "$PWD/ICORN2_$i" -name "*.fa.$((i+1)).tmp*" -delete 2>/dev/null || true
 
+	mapfile -t _stat_files < <(find "$PWD/ICORN2_$i" -name "*General.stats" | grep -v iter | sort)
 	if [ "$(find "$PWD/ICORN2_$i" -name "*pilon.fa*" | wc -l)" -eq 0 ]; then
-		echo "SNP" > "ICORN2_$i/iter.$i.General.stats"; awk '/^SNP$/,/^INS$/' $(find "$PWD/ICORN2_$i" -name "*General.stats" | grep -v iter) | sed "/SNP/d;/INS/d" | sort >> "ICORN2_$i/iter.$i.General.stats"
-		echo "INS" >> "ICORN2_$i/iter.$i.General.stats"; awk '/^INS$/,/^DEL$/' $(find "$PWD/ICORN2_$i" -name "*General.stats" | grep -v iter) | sed "/INS/d;/DEL/d" | sort >> "ICORN2_$i/iter.$i.General.stats"
-		echo "DEL" >> "ICORN2_$i/iter.$i.General.stats"; awk '/^DEL$/,/^HETERO$/' $(find "$PWD/ICORN2_$i" -name "*General.stats" | grep -v iter) | sed "/DEL/d;/HETERO/d" | sort >> "ICORN2_$i/iter.$i.General.stats"
-		echo "HETERO" >> "ICORN2_$i/iter.$i.General.stats"; awk '/^HETERO$/,/^Rej.SNP$/' $(find "$PWD/ICORN2_$i" -name "*General.stats" | grep -v iter) | sed "/HETERO/d;/Rej.SNP/d" | sort >> "ICORN2_$i/iter.$i.General.stats"
-		echo "Rej.SNP" >> "ICORN2_$i/iter.$i.General.stats"; awk '/^Rej.SNP$/,/^Rej.INS$/' $(find "$PWD/ICORN2_$i" -name "*General.stats" | grep -v iter) | sed "/Rej.SNP/d;/Rej.INS/d" | sort >> "ICORN2_$i/iter.$i.General.stats"
-		echo "Rej.INS" >> "ICORN2_$i/iter.$i.General.stats"; awk '/^Rej.INS$/,/^Rej.DEL$/' $(find "$PWD/ICORN2_$i" -name "*General.stats" | grep -v iter) | sed "/Rej.INS/d;/Rej.DEL/d" | sort >> "ICORN2_$i/iter.$i.General.stats"
-		echo "Rej.DEL" >> "ICORN2_$i/iter.$i.General.stats"; awk -v RS='(^|\n)Rej.DEL\n' 'END{printf "%s", $0}' $(find "$PWD/ICORN2_$i" -name "*General.stats" | grep -v iter) | sort >> "ICORN2_$i/iter.$i.General.stats"
-		echo "Current corrections:"; perl "$ICORN2_HOME/icorn2.collectResults.pl" .
+		if [ "${#_stat_files[@]}" -gt 0 ]; then
+			echo "SNP" > "ICORN2_$i/iter.$i.General.stats"; awk '/^SNP$/,/^INS$/' "${_stat_files[@]}" | sed "/SNP/d;/INS/d" | sort >> "ICORN2_$i/iter.$i.General.stats"
+			echo "INS" >> "ICORN2_$i/iter.$i.General.stats"; awk '/^INS$/,/^DEL$/' "${_stat_files[@]}" | sed "/INS/d;/DEL/d" | sort >> "ICORN2_$i/iter.$i.General.stats"
+			echo "DEL" >> "ICORN2_$i/iter.$i.General.stats"; awk '/^DEL$/,/^HETERO$/' "${_stat_files[@]}" | sed "/DEL/d;/HETERO/d" | sort >> "ICORN2_$i/iter.$i.General.stats"
+			echo "HETERO" >> "ICORN2_$i/iter.$i.General.stats"; awk '/^HETERO$/,/^Rej.SNP$/' "${_stat_files[@]}" | sed "/HETERO/d;/Rej.SNP/d" | sort >> "ICORN2_$i/iter.$i.General.stats"
+			echo "Rej.SNP" >> "ICORN2_$i/iter.$i.General.stats"; awk '/^Rej.SNP$/,/^Rej.INS$/' "${_stat_files[@]}" | sed "/Rej.SNP/d;/Rej.INS/d" | sort >> "ICORN2_$i/iter.$i.General.stats"
+			echo "Rej.INS" >> "ICORN2_$i/iter.$i.General.stats"; awk '/^Rej.INS$/,/^Rej.DEL$/' "${_stat_files[@]}" | sed "/Rej.INS/d;/Rej.DEL/d" | sort >> "ICORN2_$i/iter.$i.General.stats"
+			echo "Rej.DEL" >> "ICORN2_$i/iter.$i.General.stats"; awk -v RS='(^|\n)Rej.DEL\n' 'END{printf "%s", $0}' "${_stat_files[@]}" | sort >> "ICORN2_$i/iter.$i.General.stats"
+			echo "Current corrections:"; perl "$ICORN2_HOME/icorn2.collectResults.pl" .
+		fi
 	else
 		echo -e "\nSome sequences were corrected with Pilon instead of snp-o-matic, global summary:"
 		for f in $(find "$PWD/ICORN2_$i" -name "*General.stats" | grep -v iter); do awk '/SNP|INS|DEL|HETERO|Rej.DEL|Rej.INS|Rej.SNP/ {category=$1; next} {sum[category]+=$2} END {for (k in sum) {print k, sum[k]}}' "$f"; done | awk '{sum[$1] += $2} END {for (k in sum) print "Corrected SNP-o-matic - " k, sum[k]}' | sort -k6

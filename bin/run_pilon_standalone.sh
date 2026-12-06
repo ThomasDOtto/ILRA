@@ -15,8 +15,15 @@ REFERENCE=$TEST_DATA/assembly_Pf_test.fasta
 
 NUM_ITER=3                    # ILRA default (matches number_iterations_icorn)
 CORES=32
-JAVA_MEM=64g
-export _JAVA_OPTIONS="-Xms10g -Xmx$JAVA_MEM"
+JAVA_MEM="${JAVA_MEM:-64g}"
+_jm_num=${JAVA_MEM%[gGmM]}
+_jm_unit=${JAVA_MEM: -1}
+if [[ "$_jm_unit" == "m" || "$_jm_unit" == "M" ]]; then _jm_mb=$_jm_num; else _jm_mb=$(( _jm_num * 1024 )); fi
+_xms_mb=$(( _jm_mb / 4 ))
+[ "$_xms_mb" -gt 4096 ] && _xms_mb=4096
+[ "$_xms_mb" -lt 128 ] && _xms_mb=128
+[ "$_xms_mb" -gt "$_jm_mb" ] && _xms_mb=$_jm_mb
+export _JAVA_OPTIONS="-Xms${_xms_mb}m -Xmx$JAVA_MEM"
 
 WORKDIR="${WORKDIR:-$PWD/pilon_standalone_out}"
 mkdir -p "$WORKDIR"

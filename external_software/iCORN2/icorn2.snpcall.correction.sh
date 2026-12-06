@@ -16,19 +16,31 @@ fi
 
 [ -z "$cores" ] || [ "$cores" -lt 1 ] && cores=1
 java_memory_num=${java_memory%[gGmM]}
-[ -z "$java_memory_num" ] && java_memory_num=16
+java_memory_unit=${java_memory: -1}
+[ -z "$java_memory_num" ] && java_memory_num=16 && java_memory_unit="g"
+if [[ "$java_memory_unit" == "m" || "$java_memory_unit" == "M" ]]; then
+	java_memory_mb=$java_memory_num
+else
+	java_memory_mb=$(( java_memory_num * 1024 ))
+fi
+[ "$java_memory_mb" -lt 256 ] && java_memory_mb=256 && java_memory="256m"
 
 if [ -n "$length_arr" ] && [ "$length_arr" -gt 0 ]; then
 	denom=$length_arr
 	[ -n "$parallel_block_size" ] && [ "$parallel_block_size" -lt "$denom" ] && denom=$parallel_block_size
-	xmx_part=$(echo "scale=0; $java_memory_num / ($denom * 5 / 4)" | bc 2>/dev/null || echo 4)
+	[ "$denom" -lt 1 ] && denom=1
+	xmx_part_mb=$(( java_memory_mb * 4 / (denom * 5) ))
 else
 	echo "Sequences not found, exiting... please check manually"
 	exit 1
 fi
-[ -z "$xmx_part" ] || [ "$xmx_part" -lt 1 ] && xmx_part=1
-xms_part=$(( xmx_part < 5 ? 1 : 5 ))
-java_memory_reorder_sam="${xmx_part}g"
+[ -z "$xmx_part_mb" ] || [ "$xmx_part_mb" -lt 512 ] && xmx_part_mb=512
+[ "$xmx_part_mb" -gt "$java_memory_mb" ] && xmx_part_mb=$java_memory_mb
+xms_part_mb=$(( xmx_part_mb / 4 ))
+[ "$xms_part_mb" -gt 2048 ] && xms_part_mb=2048
+[ "$xms_part_mb" -lt 128 ] && xms_part_mb=128
+[ "$xms_part_mb" -gt "$xmx_part_mb" ] && xms_part_mb=$xmx_part_mb
+java_memory_reorder_sam="${xmx_part_mb}m"
 
 echo -e "\nExtracting indexed BAM slice for $genome via multithreaded samtools (replaces full-BAM Picard ReorderSam scan)...\n"
 mapfile -t _target_ctgs < <(cut -f1 "$genome.fai")
@@ -59,8 +71,8 @@ mapfile -t _target_ctgs < <(cut -f1 "$genome.fai")
 ln -sf "$genome.bam.bai" "$output_folder/${genome%.*}.bai"
 ln -sf "$genome.bam.bai" "$output_folder/${genome}.bai"
 
-xms_full=$(( java_memory_num < 5 ? 1 : 5 ))
-export _JAVA_OPTIONS="-Xms${xms_full}g -Xmx$java_memory"
+# Cap per-worker JVM heap so $parallel_block_size concurrent GATK/Pilon JVMs stay within $java_memory and Xms <= Xmx always holds
+export _JAVA_OPTIONS="-Xms${xms_part_mb}m -Xmx${xmx_part_mb}m"
 
 aln="$output_folder/$genome.bam"
 cores=$((cores * 2))
@@ -96,15 +108,19 @@ if (( genome_size <= maxsize )); then
 	fi
 else
 	echo -e "\n\nCorrecting $genome with Pilon (exceeds maxsize=$maxsize)...\n\n"
-	if [ -n "$length_arr" ] && [ "$length_arr" -gt 0 ]; then
-		xmx_pil=$(( java_memory_num / length_arr ))
-		[ "$xmx_pil" -lt 1 ] && xmx_pil=1
-		xms_pil=$(( xmx_pil < 5 ? 1 : 5 ))
-		export _JAVA_OPTIONS="-Xms${xms_pil}g -Xmx${xmx_pil}g"
-	fi
+	xmx_pil_mb=$(( java_memory_mb / denom ))
+	[ "$xmx_pil_mb" -lt 512 ] && xmx_pil_mb=512
+	[ "$xmx_pil_mb" -gt "$java_memory_mb" ] && xmx_pil_mb=$java_memory_mb
+	xms_pil_mb=$(( xmx_pil_mb / 4 ))
+	[ "$xms_pil_mb" -gt 2048 ] && xms_pil_mb=2048
+	[ "$xms_pil_mb" -lt 128 ] && xms_pil_mb=128
+	export _JAVA_OPTIONS="-Xms${xms_pil_mb}m -Xmx${xmx_pil_mb}m"
 	pilon --genome "$genome" --frags "$aln" --threads "$cores" --output "${genome}_pilon.fa.$(( iternum + 1 )).tmp" --fix "${PILON_FIX:-bases}" --outdir "$PWD" &>> "${genome}_pilon_log_out.txt"
 	rm -f "$aln" "${aln%.*}.bai"
 fi
-export _JAVA_OPTIONS="-Xms${xms_full}g -Xmx$java_memory"
+xms_full_mb=$(( java_memory_mb / 4 ))
+[ "$xms_full_mb" -gt 4096 ] && xms_full_mb=4096
+[ "$xms_full_mb" -lt 128 ] && xms_full_mb=128
+export _JAVA_OPTIONS="-Xms${xms_full_mb}m -Xmx$java_memory"
 
 echo -e "\nITERATION $iternum - FRAGMENT $genome: DONE"
