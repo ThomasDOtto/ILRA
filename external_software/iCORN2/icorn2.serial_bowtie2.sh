@@ -17,7 +17,7 @@ low_spa_mode=${11}
 [ -z "$low_mem_mode" ] && low_mem_mode="no"
 [ -z "$low_spa_mode" ] && low_spa_mode="no"
 [ -z "$java_memory" ] && java_memory="100g"
-[ -z "$seq_parts" ] && seq_parts=0
+[ -z "$seq_parts" ] && seq_parts="auto"
 export seq_parts
 
 java_memory_num=${java_memory%[gGmM]}
@@ -47,8 +47,23 @@ fi
 echo -e "Current cores: $cores cores\n"
 
 n_contigs=$(grep -c ">" "$referenceORG")
+if [ "$seq_parts" == "auto" ]; then
+	if [ "$n_contigs" -le 20 ]; then
+		seq_parts=0
+	else
+		seq_parts=$(( parallel_block_size * 2 ))
+		[ "$seq_parts" -lt 16 ] && seq_parts=16
+		[ "$seq_parts" -gt 32 ] && seq_parts=32
+		[ "$seq_parts" -gt "$n_contigs" ] && seq_parts=$n_contigs
+	fi
+	echo -e "Auto-tuned iCORN2 sequence batching (-P auto): n_contigs=$n_contigs -> seq_parts=$seq_parts"
+	export seq_parts
+fi
 if [ "$parallel_block_size" -gt "$n_contigs" ]; then
 	parallel_block_size=$n_contigs
+fi
+if [ "$seq_parts" -gt 0 ] && [ "$parallel_block_size" -gt "$seq_parts" ]; then
+	parallel_block_size=$seq_parts
 fi
 [ "$parallel_block_size" -lt 1 ] && parallel_block_size=1
 
@@ -179,8 +194,10 @@ for ((i=start; i<=end; i++)); do
 	parallel --verbose --joblog processing_split_parts_faidx_log_out_2.txt -j "$cores" samtools faidx {} ::: "${arr[@]}" &> processing_split_parts_faidx_log_out.txt
 	awk -F"\t" 'NR==1; NR > 1{OFS="\t"; $3=strftime("%Y-%m-%d %H:%M:%S", $3); print $0}' processing_split_parts_faidx_log_out_2.txt > tmp && mv tmp processing_split_parts_faidx_log_out_2.txt
 
-	parallel --verbose --joblog processing_split_parts_createseqdictionary_log_out_2.txt -j "$cores" run_picard_dict {} ::: $(printf '%s\n' "${arr[@]}" | sed 's,\.fa$,,g') &> processing_split_parts_createseqdictionary_log_out.txt
-	awk -F"\t" 'NR==1; NR > 1{OFS="\t"; $3=strftime("%Y-%m-%d %H:%M:%S", $3); print $0}' processing_split_parts_createseqdictionary_log_out_2.txt > tmp && mv tmp processing_split_parts_createseqdictionary_log_out_2.txt
+	if [ "${POLISHER_CALLER:-gatk}" != "bcftools" ] || [ -s larger_contigs3.txt ]; then
+		parallel --verbose --joblog processing_split_parts_createseqdictionary_log_out_2.txt -j "$cores" run_picard_dict {} ::: $(printf '%s\n' "${arr[@]}" | sed 's,\.fa$,,g') &> processing_split_parts_createseqdictionary_log_out.txt
+		awk -F"\t" 'NR==1; NR > 1{OFS="\t"; $3=strftime("%Y-%m-%d %H:%M:%S", $3); print $0}' processing_split_parts_createseqdictionary_log_out_2.txt > tmp && mv tmp processing_split_parts_createseqdictionary_log_out_2.txt
+	fi
 
 	if [ "$low_mem_mode" == "no" ]; then
 		echo -e "Cores per split sequence: $cores_split (parallel blocks: $parallel_block_size)"
@@ -248,6 +265,28 @@ for ((i=start; i<=end; i++)); do
 	if [ "$low_spa_mode" == "yes" ]; then
 		rm -rf "/dev/shm/ICORN2_$i"
 		find . -name "*.dict" -delete
+	fi
+
+	early_stop_thresh=${ICORN2_EARLY_STOP:--1}
+	if [[ "$early_stop_thresh" =~ ^[0-9]+$ ]] && [ "$i" -lt "$end" ]; then
+		iter_edits=0
+		if [ -f "ICORN2_$i/iter.$i.General.stats" ]; then
+			iter_edits=$(awk '
+				/^(SNP|INS|DEL|HETERO|Rej\.SNP|Rej\.INS|Rej\.DEL)$/ {cat=$1; next}
+				NF>=2 && (cat=="SNP" || cat=="INS" || cat=="DEL") {sum += $2}
+				END {print sum+0}
+			' "ICORN2_$i/iter.$i.General.stats")
+		fi
+		pilon_iter_in=$(find "$PWD/ICORN2_$i" -name "*_pilon_log_out.txt" -exec grep -E "Corrected" {} + 2>/dev/null | sed 's,.*:,,g' || true)
+		if [ -n "$pilon_iter_in" ]; then
+			p_edits=$(echo "$pilon_iter_in" | awk '{s += $2 + $8 + $14} END{print s+0}' FS='[ ;]+' RS='\n')
+			iter_edits=$(( iter_edits + p_edits ))
+		fi
+		if [ "$iter_edits" -le "$early_stop_thresh" ]; then
+			echo -e "\nEarly stopping triggered at iteration $i: accepted edits ($iter_edits) <= threshold ($early_stop_thresh)."
+			cp -f "ICORN2.$refRoot.$((i+1))" "ICORN2.$refRoot.$((end+1))"
+			break
+		fi
 	fi
 done
 rm -rf "$tmp_dir"

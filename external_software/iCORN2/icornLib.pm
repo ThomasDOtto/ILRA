@@ -676,10 +676,13 @@ sub getVCF{
 
     while(<F>){
 	if (! (/^#/)){
+	      chomp;
 	      my @ar=split(/\t/);
-          ### get the coverage
+	      next if (scalar(@ar) < 8);
+          ### get the coverage (supports both GATK and bcftools VCFv4.2 INFO fields)
           my $chr=$ar[0]; my $pos=$ar[1];
-          my ($cov) = $ar[7] =~ /DP=(\d+);/;
+          my ($cov) = $ar[7] =~ /(?:^|;)DP=(\d+)/;
+          $cov = 0 unless defined($cov);
 
     	for (my $i=(-500);$i<=500;$i++){
     		if (!defined($$ref_coverage{$chr}{($pos+$i)})){
@@ -688,33 +691,37 @@ sub getVCF{
     	}
            $$ref_coverage{$chr}{$pos}=$cov;
 
-           if ($ar[5]>=$minQual) {
+           my $qual = (!defined($ar[5]) || $ar[5] eq '.') ? 0 : $ar[5];
+           if ($qual >= $minQual) {
+                 my $ref_a = $ar[3];
+                 my $alt_a = (split(/,/, $ar[4]))[0];
+                 next if (!defined($alt_a) || $alt_a eq '.' || $alt_a =~ /[<>*]/);
+                 next if ($ref_a !~ /^[ACGTNacgtn]+$/ || $alt_a !~ /^[ACGTNacgtn]+$/);
 
-			     if (!/INDEL/) {
-                  ### GATK does INDEL differently
+                 # Normalize repeat-flanked VCFv4.2 indels (e.g. bcftools ATTTT -> ATTT) to minimal left-anchored representation
+                 while (length($ref_a) > 1 && length($alt_a) > 1 && uc(substr($ref_a, -1)) eq uc(substr($alt_a, -1))) {
+                     chop($ref_a);
+                     chop($alt_a);
+                 }
+                 while (length($ref_a) > 1 && length($alt_a) > 1 && uc(substr($ref_a, 0, 1)) eq uc(substr($alt_a, 0, 1))) {
+                     $ref_a = substr($ref_a, 1);
+                     $alt_a = substr($alt_a, 1);
+                     $pos++;
+                     $$ref_coverage{$chr}{$pos} = $cov;
+                 }
 
-                  ## deletion
-                  if (length($ar[3]) > length($ar[4])) {
-                  	$$ref_del{$chr}{($pos+1)}=(length($ar[3])-1);
-                  }
-                  ### insertion
-                  elsif (length($ar[3]) < length($ar[4])) {
-                  	$$ref_ins{$chr}{($pos+1)}=substr($ar[4],1);
-    			  }
-                  else {
-                  	### we take the first variant, if more choise
-                        $$ref_snp{$chr}{($pos)}=substr($ar[4],0,1);
-	               }
-
-                }
-
-                #  elsif (length($ar[4]) >1 ) { ### is insertion
-                #        $Seq[($ar[1]-1)]=$ar[4];
-                #  }
-                else { ### is insertion
-				die "to implements… Please just used gatk output…\n";
-                  #      $Seq[($ar[1]-1)]='';
-                  }
+                 if (length($ref_a) > length($alt_a) && length($alt_a) == 1) {
+                     ## deletion
+                     $$ref_del{$chr}{($pos+1)} = (length($ref_a) - 1);
+                 }
+                 elsif (length($ref_a) < length($alt_a) && length($ref_a) == 1) {
+                     ### insertion
+                     $$ref_ins{$chr}{($pos+1)} = substr($alt_a, 1);
+                 }
+                 elsif (length($ref_a) == 1 && length($alt_a) == 1) {
+                     ### SNP
+                     $$ref_snp{$chr}{($pos)} = substr($alt_a, 0, 1);
+                 }
           }
     }
     }

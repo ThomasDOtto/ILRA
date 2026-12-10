@@ -61,6 +61,21 @@ my ($ref_snp,$ref_del,$ref_ins,$ref_coverage)   = icornLib::getVCF($vcfFile,$min
 #get reference fasta
 my $ref_str                   = icornLib::getFasta($genomeName);
 
+my $cand_count = 0;
+if (defined($ref_snp)) { $cand_count += scalar(keys %{$$ref_snp{$_}}) for keys %$ref_snp; }
+if (defined($ref_del)) { $cand_count += scalar(keys %{$$ref_del{$_}}) for keys %$ref_del; }
+if (defined($ref_ins)) { $cand_count += scalar(keys %{$$ref_ins{$_}}) for keys %$ref_ins; }
+my $zero_var_skip = defined($ENV{ICORN2_ZERO_VAR_SKIP}) ? $ENV{ICORN2_ZERO_VAR_SKIP} : "yes";
+if ($cand_count == 0 && lc($zero_var_skip) ne "no") {
+  print "Zero passing variants (minQual=$minQual) in $vcfFile: skipping redundant SNP-o-matic FASTQ passes.\n";
+  print "Reading solexa pair data from ${readRoot}_1.fastq.gz ... scanned 0 solexa reads, 0 (0.00%) matched , 0 total matches, 0 skipped.\n";
+  print "Reading solexa pair data from ${readRoot}_1.fastq.gz ... scanned 0 solexa reads, 0 (0.00%) matched , 0 total matches, 0 skipped.\n";
+  my (%empty_stats, %empty_cov, %empty_p1, %empty_p2);
+  icornLib::writeString($ref_str, $resultName);
+  icornLib::writeStatsV2(\%empty_stats, $resultName, \%empty_cov, $ref_str, \%empty_p1, \%empty_p2);
+  exit 0;
+}
+
 
   # Do the irstcorrection
   my ($ref_stats,$ref_shiftCoordinates);

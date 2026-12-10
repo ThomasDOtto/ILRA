@@ -63,11 +63,14 @@ abacas_split_contigs: 0                # Allow ABACAS2 to split chimeric/rearran
 abacas_gap_size: 100                   # Number of 'N' bases inserted between adjacent non-overlapping contigs on scaffolds (default 100)
 
 # === Step 4: Iterative Short-Read Polishing (iCORN2 or Pilon) ===
-pilon: "no"                            # Polisher engine: 'no' = iCORN2 (GATK + native-.fastq.gz SNP-o-matic, default), 'yes' = Pilon
+pilon: "no"                            # Polisher engine: 'no' = iCORN2 (GATK/bcftools + native-.fastq.gz SNP-o-matic, default), 'yes' = Pilon
+polisher_caller: "gatk"                # iCORN2 variant caller: 'gatk' (GATK UnifiedGenotyper, default) or 'bcftools' (fast C/htslib haploid caller)
 iterations_polishing: 3                # Number of iterative mapping + variant correction rounds in Step 4 (default 3)
-parts_icorn2_split: 0                  # Split assembly into N multi-contig parts for iCORN2 (0 = one part per contig, default)
+parts_icorn2_split: "auto"             # Split assembly into multi-contig parts for iCORN2 ('auto' = 0 for <=20 contigs, >=16 for >20 contigs; or integer >=0)
+icorn2_zero_var_skip: "yes"            # Skip SNP-o-matic whole-FASTQ scans on contig chunks with 0 candidate variants ('yes' or 'no', default 'yes')
+icorn2_early_stop: -1                  # Stop remaining iCORN2 rounds early once total accepted SNPs+indels <= threshold (-1 = disabled [default], 0 = stop on 0)
 icorn2_fragment_size: 500              # Expected Illumina fragment size (bp) passed to SNP-o-matic in iCORN2 (default 500)
-icorn2_min_qual: 60                    # Minimum GATK Phred variant quality score accepted by iCORN2 (default 60)
+icorn2_min_qual: 60                    # Minimum Phred variant quality score accepted by iCORN2 (default 60)
 icorn2_max_contig_size: 60000000       # Max contig size (bp) processed by iCORN2 before Pilon fallback (default 60000000; 64-bit safe if raised)
 bowtie2_maxins: 1200                   # Bowtie2 maximum paired-end fragment length (-X) in Step 4 iCORN2 & Pilon (default 1200)
 bowtie2_extra_args: "--very-sensitive -N 1 -L 31 --rdg 5,2"  # Bowtie2 sensitivity flags in Step 4
@@ -75,6 +78,7 @@ pilon_fix: "all"                       # Pilon --fix categories when pilon='yes'
 
 # === Step 5: Organelle / Plasmid Circularization (Meryl + Winnowmap + Circlator) ===
 seq_circularize: "MT|M76611|API"       # Extended regex matching contig names to circularize (e.g. mitochondrion/apicoplast)
+step5_bait_organelles: "yes"           # Fast 2-stage competitive organelle read baiting before whole-assembly Winnowmap ('yes' [default] or 'no')
 winnowmap_kmer: 15                     # Meryl k-mer size used to weight repetitive k-mers for Winnowmap in Step 5 (default 15)
 winnowmap_distinct: "0.9998"           # Meryl repetitive k-mer distinctness quantile cutoff in Step 5 & Step 7 (default '0.9998')
 circlator_data_type: "auto"            # Circlator --data_type ('auto' derives pacbio-corrected/nanopore-corrected from long_reads_technology)
@@ -101,11 +105,15 @@ ngenomesyn_min_len: 5000               # Minimum alignment block length (bp) dis
 convert_tables_excel: "yes"            # Export summary TSV tables as .xlsx alongside TSV downloads in final_report.html ('yes' or 'no')
 tidy_tmp_files: "yes"                  # Convert retained BAMs to CRAM, gzip intermediate FASTAs, and relink archived files in report ('yes' or 'no')
 tidy_report_files: "yes"               # Deduplicate sphinx_report/html via hard-links (prune_sphinx_html.py) ('yes' or 'no')
+step7_reuse_bams: "yes"                # Pre-align reads once via bwa-mem3 + minimap2 and pass --bam/--ref-bam to QUAST ('yes' [default] or 'no')
+step7_parallel: "yes"                  # Run independent Step 7 QC branches (QUAST+Tapestry || BUSCO+BlobTools || Synteny) concurrently ('yes' [default] or 'no')
 compression_level: 6                   # Compression level (1=fastest to 9=smallest) for BAMs, fastq-dl downloads, and pigz ('6' default)
 
 # === Performance & Resource Limits ===
 threads: 40                            # Total CPU threads used across multithreaded steps (default 40)
 block_size: 5                          # Default number of contigs/parts processed concurrently in parallel blocks (default 5)
+max_depth_illumina: 0                  # Optional max paired Illumina coverage (X) retained after Step 0 Read QC (0 = off [default]; e.g. 80)
+max_depth_long: 0                      # Optional max long-read coverage (X) retained after Step 0 Read QC (0 = off [default]; e.g. 50)
 java_memory: "240g"                    # Maximum JVM heap size (-Xmx, e.g. '32g' or '240g') for GATK, Picard, and Pilon
 low_memory: "no"                       # Sequential / half-core low-RAM execution mode for iCORN2 ('yes' or 'no')
 low_space: "no"                        # Place iCORN2 mapping/GATK temporaries in /dev/shm RAM disk ('yes' or 'no')

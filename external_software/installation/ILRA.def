@@ -67,6 +67,7 @@ dependencies:
   - bowtie2>=2.5.4
   - bwa>=0.7.18
   - samtools>=1.21
+  - bcftools>=1.21
   - htslib>=1.21
   - bedtools>=2.31.1
   - minimap2>=2.28
@@ -160,6 +161,41 @@ IGV_OFFLINE
     if [ -f /opt/conda/bin/promer ]; then
         sed -i 's|@BIN_DIR|/opt/conda/bin|g; s|@LIBEXEC_DIR|/opt/conda/libexec/mummer|g; s|@LIB_DIR|/opt/conda/lib/mummer|g' /opt/conda/bin/promer
     fi
+
+    # Index Tapestry SQLite alignments table (~3000x faster find_neighbours) & fix QUAST --ref-bam --no-sv .sam bypass
+    /opt/conda/bin/python3 - <<'PY_PATCHES'
+import glob
+for ap in glob.glob("/opt/conda/lib/python*/site-packages/tapestry/alignments.py"):
+    with open(ap, "r", encoding="utf-8") as fh:
+        txt = fh.read()
+    if "Column('id', Integer)," in txt:
+        txt = txt.replace("Column('id', Integer),", "Column('id', Integer, primary_key=True),")
+        txt = txt.replace("Column('query', String),", "Column('query', String, index=True),")
+        txt = txt.replace("Column('contig', String, ForeignKey('contigs.name')),", "Column('contig', String, ForeignKey('contigs.name'), index=True),")
+        with open(ap, "w", encoding="utf-8") as fh:
+            fh.write(txt)
+for rp in glob.glob("/opt/conda/lib/python*/site-packages/quast_libs/reads_analyzer.py"):
+    with open(rp, "r", encoding="utf-8") as fh:
+        txt = fh.read()
+    old_sv = "        if qconfig.no_sv:\n            logger.info('  Will not search Structural Variations (--fast or --no-sv is specified)')\n            bed_fpath = None"
+    new_sv = old_sv + "\n            required_files = [f for f in required_files if f and not f.endswith('.bed')]"
+    if old_sv in txt and "not f.endswith('.bed')" not in txt:
+        txt = txt.replace(old_sv, new_sv, 1)
+    old_cov = "            cov_fpath = None\n            physical_cov_fpath = None"
+    new_cov = old_cov + "\n            required_files = [f for f in required_files if f and not f.endswith('.cov')]"
+    if old_cov in txt and "not f.endswith('.cov')" not in txt:
+        txt = txt.replace(old_cov, new_cov, 1)
+    old_sview = "            sort_bam(bam_mapped_fpath, bam_sorted_fpath, err_fpath, logger)\n        sambamba_view(bam_sorted_fpath, sam_sorted_fpath, qconfig.max_threads, err_fpath, logger)"
+    new_sview = "            sort_bam(bam_mapped_fpath, bam_sorted_fpath, err_fpath, logger)\n        if not qconfig.no_sv:\n            sambamba_view(bam_sorted_fpath, sam_sorted_fpath, qconfig.max_threads, err_fpath, logger)"
+    if old_sview in txt:
+        txt = txt.replace(old_sview, new_sview, 1)
+    old_chk = "    if correct_chr_names and (not required_files or all(isfile(fpath) for fpath in required_files)):"
+    new_chk = "    if correct_chr_names and (not required_files or all(isfile(fpath) for fpath in required_files) or (is_non_empty_file(bam_fpath) and sam_fpath not in required_files)):"
+    if old_chk in txt:
+        txt = txt.replace(old_chk, new_chk, 1)
+    with open(rp, "w", encoding="utf-8") as fh:
+        fh.write(txt)
+PY_PATCHES
 
     GATK_JAR=$(find /opt/conda/share -name "gatk-package-*-local.jar" 2>/dev/null | head -1)
     [ -n "$GATK_JAR" ] && ln -sf "$GATK_JAR" /opt/conda/share/gatk-local.jar
@@ -278,6 +314,7 @@ IGV_OFFLINE
     bwa-mem3 2>&1 | head -n 1 >/dev/null || true
     bowtie2 --version >/dev/null
     samtools --version >/dev/null
+    bcftools --version >/dev/null
     k2 --version >/dev/null
     busco --version >/dev/null
     quast.py --version >/dev/null

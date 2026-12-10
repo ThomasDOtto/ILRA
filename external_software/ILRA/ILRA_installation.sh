@@ -78,6 +78,42 @@ if [ -f "$ENV_PREFIX/bin/promer" ]; then
 	sed -i "s|@BIN_DIR|$ENV_PREFIX/bin|g; s|@LIBEXEC_DIR|$ENV_PREFIX/libexec/mummer|g; s|@LIB_DIR|$ENV_PREFIX/lib/mummer|g" "$ENV_PREFIX/bin/promer"
 fi
 
+# Index Tapestry SQLite alignments table (~3000x faster find_neighbours) & fix QUAST --ref-bam --no-sv .sam bypass
+"$ENV_PREFIX/bin/python3" - "$ENV_PREFIX" <<'PY_PATCHES'
+import glob, os, sys
+prefix = sys.argv[1]
+for ap in glob.glob(os.path.join(prefix, "lib", "python*", "site-packages", "tapestry", "alignments.py")):
+    with open(ap, "r", encoding="utf-8") as fh:
+        txt = fh.read()
+    if "Column('id', Integer)," in txt:
+        txt = txt.replace("Column('id', Integer),", "Column('id', Integer, primary_key=True),")
+        txt = txt.replace("Column('query', String),", "Column('query', String, index=True),")
+        txt = txt.replace("Column('contig', String, ForeignKey('contigs.name')),", "Column('contig', String, ForeignKey('contigs.name'), index=True),")
+        with open(ap, "w", encoding="utf-8") as fh:
+            fh.write(txt)
+for rp in glob.glob(os.path.join(prefix, "lib", "python*", "site-packages", "quast_libs", "reads_analyzer.py")):
+    with open(rp, "r", encoding="utf-8") as fh:
+        txt = fh.read()
+    old_sv = "        if qconfig.no_sv:\n            logger.info('  Will not search Structural Variations (--fast or --no-sv is specified)')\n            bed_fpath = None"
+    new_sv = old_sv + "\n            required_files = [f for f in required_files if f and not f.endswith('.bed')]"
+    if old_sv in txt and "not f.endswith('.bed')" not in txt:
+        txt = txt.replace(old_sv, new_sv, 1)
+    old_cov = "            cov_fpath = None\n            physical_cov_fpath = None"
+    new_cov = old_cov + "\n            required_files = [f for f in required_files if f and not f.endswith('.cov')]"
+    if old_cov in txt and "not f.endswith('.cov')" not in txt:
+        txt = txt.replace(old_cov, new_cov, 1)
+    old_sview = "            sort_bam(bam_mapped_fpath, bam_sorted_fpath, err_fpath, logger)\n        sambamba_view(bam_sorted_fpath, sam_sorted_fpath, qconfig.max_threads, err_fpath, logger)"
+    new_sview = "            sort_bam(bam_mapped_fpath, bam_sorted_fpath, err_fpath, logger)\n        if not qconfig.no_sv:\n            sambamba_view(bam_sorted_fpath, sam_sorted_fpath, qconfig.max_threads, err_fpath, logger)"
+    if old_sview in txt:
+        txt = txt.replace(old_sview, new_sview, 1)
+    old_chk = "    if correct_chr_names and (not required_files or all(isfile(fpath) for fpath in required_files)):"
+    new_chk = "    if correct_chr_names and (not required_files or all(isfile(fpath) for fpath in required_files) or (is_non_empty_file(bam_fpath) and sam_fpath not in required_files)):"
+    if old_chk in txt:
+        txt = txt.replace(old_chk, new_chk, 1)
+    with open(rp, "w", encoding="utf-8") as fh:
+        fh.write(txt)
+PY_PATCHES
+
 echo "3. Building patched 64-bit zlib SNP-o-matic (findknownsnps)..."
 make -C "$EXTERNAL_SOFTWARE_DIR/snpomatic" clean
 make -C "$EXTERNAL_SOFTWARE_DIR/snpomatic" \

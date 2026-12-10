@@ -91,10 +91,14 @@ Usage: ILRA.sh [-options config.yaml] [options]
 
   #### Step 4 — Iterative Short-Read Polishing (iCORN2 / Pilon):
   -p   | -pilon <yes|no>                Use Pilon instead of iCORN2 ('no' default -> uses iCORN2)
+  -Pc  | -polisher_caller <gatk|bcftools>
+                                        iCORN2 haploid variant caller: 'gatk' (default) or 'bcftools' (fast C/htslib --ploidy 1)
   -i   | -iterations_polishing <int>    Number of polishing iterations (default: 3)
-  -P   | -parts_icorn2_split <int>      Split contigs into N parts for iCORN2 (default: 0 = per-contig)
+  -P   | -parts_icorn2_split <auto|int> Split contigs into N parts for iCORN2 ('auto' default: 0 if <=20 contigs, >=16 if >20)
+  -Izs | -icorn2_zero_var_skip <yes|no> Skip redundant SNP-o-matic FASTQ scans on chunks with 0 passing variants ('yes' default)
+  -Ies | -icorn2_early_stop <int>       Stop iterating early once accepted edits <= threshold (-1 default = disabled)
   -Ifs | -icorn2_fragment_size <bp>     Expected Illumina fragment size for SNP-o-matic (default: 500)
-  -Imq | -icorn2_min_qual <int>         Minimum GATK variant quality for iCORN2 (default: 60)
+  -Imq | -icorn2_min_qual <int>         Minimum GATK/bcftools variant quality for iCORN2 (default: 60)
   -Ims | -icorn2_max_contig_size <bp>   Max contig size before Pilon fallback (default: 60000000)
   -BtX | -bowtie2_maxins <bp>           Bowtie2 -X max fragment length in Step 4 (default: 1200)
   -Bta | -bowtie2_extra_args <str>      Bowtie2 extra alignment flags (default: '--very-sensitive -N 1 -L 31 --rdg 5,2')
@@ -102,6 +106,8 @@ Usage: ILRA.sh [-options config.yaml] [options]
 
   #### Step 5 — Organelle Circularization:
   -s   | -seq_circularize <regex>       Contig name regex to circularize (default: 'MT|M76611|API')
+  -S5b | -step5_bait_organelles <yes|no>
+                                        Pre-bait organelle candidate long reads with minimap2 before competitive Winnowmap ('yes' default)
   -Wmk | -winnowmap_kmer <int>          Meryl k-mer size in Step 5 (default: 15)
   -Wmd | -winnowmap_distinct <float>    Meryl repetitive k-mer distinct cutoff (default: 0.9998)
   -Cdt | -circlator_data_type <str>     Circlator --data_type ('auto' default)
@@ -137,11 +143,15 @@ Usage: ILRA.sh [-options config.yaml] [options]
   -Ti  | -tidy | -tidy_tmp_files <yes|no>
                                         Convert retained BAMs to CRAM, pigz intermediate FASTAs, and relink report ('yes' default)
   -Tr  | -tidy_report_files <yes|no>    Hard-link deduplicate sphinx_report/html ('yes' default)
+  -S7b | -step7_reuse_bams <yes|no>     Pre-align shared bwa-mem3 + minimap2 BAMs for QUAST (--bam/--ref-bam) with zero .sam ('yes' default)
+  -S7p | -step7_parallel <yes|no>       Run independent Step 7 QC branches (QUAST+Tapestry || BUSCO+BlobTools || Synteny) concurrently ('yes' default)
   -cG  | -compression_level <1..9>      Compression level (1=fastest .. 9=smallest) for BAMs and gzipped FASTQ/FASTA ('6' default)
 
   #### Performance & Resources:
   -t   | -threads <int>                 CPU threads (default: 40)
   -b   | -block_size <int>              Parallel contig block size (default: 5)
+  -Mdc | -max_depth_illumina <int>      Optional deterministic Illumina depth cap (x genome size, seed 42; 0 default = off)
+  -Mdl | -max_depth_long <int>          Optional deterministic long-read depth cap (x genome size, seed 42; 0 default = off)
   -Mj  | -java_memory <str>             Max Java heap size, e.g. '32g' or '240g' (default: '240g')
   -lm  | -low_memory <yes|no>           Low-memory mode for iCORN2 ('no' default)
   -ls  | -low_space <yes|no>            Use /dev/shm for iCORN2 temp files ('no' default)
@@ -205,8 +215,11 @@ EOF
 		-Asc | -abacas_split_contigs) abacas_split_contigs=${arguments[index]} ;;
 		-Ags | -abacas_gap_size) abacas_gap_size=${arguments[index]} ;;
 		-p | -pilon) pilon=${arguments[index]} ;;
+		-Pc | -polisher_caller) polisher_caller=${arguments[index]} ;;
 		-i | -iterations_polishing) iterations_polishing=${arguments[index]} ;;
 		-P | -parts_icorn2_split) parts_icorn2_split=${arguments[index]} ;;
+		-Izs | -icorn2_zero_var_skip) icorn2_zero_var_skip=${arguments[index]} ;;
+		-Ies | -icorn2_early_stop) icorn2_early_stop=${arguments[index]} ;;
 		-Ifs | -icorn2_fragment_size) icorn2_fragment_size=${arguments[index]} ;;
 		-Imq | -icorn2_min_qual) icorn2_min_qual=${arguments[index]} ;;
 		-Ims | -icorn2_max_contig_size) icorn2_max_contig_size=${arguments[index]} ;;
@@ -214,6 +227,7 @@ EOF
 		-Bta | -bowtie2_extra_args) bowtie2_extra_args=${arguments[index]} ;;
 		-Pfx | -pilon_fix) pilon_fix=${arguments[index]} ;;
 		-s | -seq_circularize) seq_circularize=${arguments[index]} ;;
+		-S5b | -step5_bait_organelles) step5_bait_organelles=${arguments[index]} ;;
 		-Wmk | -winnowmap_kmer) winnowmap_kmer=${arguments[index]} ;;
 		-Wmd | -winnowmap_distinct) winnowmap_distinct=${arguments[index]} ;;
 		-Cdt | -circlator_data_type) circlator_data_type=${arguments[index]} ;;
@@ -239,9 +253,13 @@ EOF
 		-excel | -convert_tables_excel) convert_tables_excel=${arguments[index]} ;;
 		-Ti | -tidy | -tidy_tmp_files) tidy_tmp_files=${arguments[index]} ;;
 		-Tr | -tidy_report_files) tidy_report_files=${arguments[index]} ;;
+		-S7b | -step7_reuse_bams) step7_reuse_bams=${arguments[index]} ;;
+		-S7p | -step7_parallel) step7_parallel=${arguments[index]} ;;
 		-cG | -compression_level) compression_level=${arguments[index]} ;;
 		-t | -threads) threads=${arguments[index]} ;;
 		-b | -block_size) block_size=${arguments[index]} ;;
+		-Mdc | -max_depth_illumina) max_depth_illumina=${arguments[index]} ;;
+		-Mdl | -max_depth_long) max_depth_long=${arguments[index]} ;;
 		-Bi | -blast_block_size) blast_block_size=${arguments[index]} ;;
 		-Bl | -blast_block_size_large) blast_block_size_large=${arguments[index]} ;;
 		-Mj | -java_memory) java_memory=${arguments[index]} ;;
@@ -351,6 +369,8 @@ fi
 
 : "${threads:=40}"
 : "${block_size:=5}"
+: "${max_depth_illumina:=0}"
+: "${max_depth_long:=0}"
 : "${blast_block_size:=0}"
 : "${blast_block_size_large:=2}"
 : "${java_memory:=240g}"
@@ -370,8 +390,11 @@ fi
 : "${abacas_gap_size:=100}"
 
 : "${pilon:=no}"
+: "${polisher_caller:=gatk}"
 : "${iterations_polishing:=3}"
-: "${parts_icorn2_split:=0}"
+: "${parts_icorn2_split:=auto}"
+: "${icorn2_zero_var_skip:=yes}"
+: "${icorn2_early_stop:=-1}"
 : "${icorn2_fragment_size:=500}"
 : "${icorn2_min_qual:=60}"
 : "${icorn2_max_contig_size:=60000000}"
@@ -380,6 +403,7 @@ fi
 : "${pilon_fix:=all}"
 
 : "${seq_circularize:=MT|M76611|API}"
+: "${step5_bait_organelles:=yes}"
 : "${winnowmap_kmer:=15}"
 : "${winnowmap_distinct:=0.9998}"
 : "${circlator_data_type:=auto}"
@@ -405,6 +429,8 @@ fi
 : "${convert_tables_excel:=yes}"
 : "${tidy_tmp_files:=yes}"
 : "${tidy_report_files:=yes}"
+: "${step7_reuse_bams:=yes}"
+: "${step7_parallel:=yes}"
 
 : "${llm_endpoint:=}"
 : "${llm_model:=}"
@@ -442,9 +468,10 @@ _reject_shell_meta() {
 }
 
 for _yn_key in dry_run non_interactive correction_illumina_reads qc_reads megablast_dust \
-	filter_using_illumina merging_two_sided pilon kraken2_use_daemon kraken2_keep_daemon \
-	kraken2_fast_mode kraken2_keep_unclassified quality_assessment structural_variants \
-	convert_tables_excel tidy_tmp_files tidy_report_files low_memory low_space ai_qc_pdf; do
+	filter_using_illumina merging_two_sided pilon icorn2_zero_var_skip step5_bait_organelles \
+	kraken2_use_daemon kraken2_keep_daemon kraken2_fast_mode kraken2_keep_unclassified \
+	quality_assessment structural_variants convert_tables_excel tidy_tmp_files tidy_report_files \
+	step7_reuse_bams step7_parallel low_memory low_space ai_qc_pdf; do
 	_require_yn "$_yn_key"
 done
 
@@ -452,11 +479,23 @@ for _int_key in filter_contig_size megablast_word_size blast_batch_size overlap_
 	contained_end_deviation overlap_end_deviation range_insert_size smalt_kmer smalt_step \
 	abacas2_split abacas2_blast abacas_check_overlap abacas_max_contig_end abacas_min_length \
 	abacas_min_identity abacas_word_size abacas_split_contigs abacas_gap_size \
-	iterations_polishing parts_icorn2_split icorn2_fragment_size icorn2_min_qual \
+	iterations_polishing icorn2_fragment_size icorn2_min_qual \
 	icorn2_max_contig_size bowtie2_maxins winnowmap_kmer circlator_min_id circlator_min_len \
-	telomere_window ngenomesyn_min_len threads block_size blast_block_size blast_block_size_large; do
+	telomere_window ngenomesyn_min_len threads block_size max_depth_illumina max_depth_long \
+	blast_block_size blast_block_size_large; do
 	_require_uint "$_int_key"
 done
+
+if [[ "$parts_icorn2_split" != "auto" ]] && ! [[ "$parts_icorn2_split" =~ ^[0-9]+$ ]]; then
+	echo "Error: 'parts_icorn2_split' (-P) must be 'auto' or a non-negative integer (got '$parts_icorn2_split')."; exit 1
+fi
+if [[ "$icorn2_early_stop" != "-1" ]] && ! [[ "$icorn2_early_stop" =~ ^[0-9]+$ ]]; then
+	echo "Error: 'icorn2_early_stop' (-Ies) must be -1 (disabled) or a non-negative integer (got '$icorn2_early_stop')."; exit 1
+fi
+case "$polisher_caller" in
+	gatk|bcftools) : ;;
+	*) echo "Error: 'polisher_caller' (-Pc) must be 'gatk' or 'bcftools' (got '$polisher_caller')."; exit 1 ;;
+esac
 
 case "$compression_level" in
 	[1-9]) : ;;
@@ -689,6 +728,9 @@ java_xms_mb=$(( java_mem_mb / 4 ))
 [ "$java_xms_mb" -lt 128 ] && java_xms_mb=128
 [ "$java_xms_mb" -gt "$java_mem_mb" ] && java_xms_mb=$java_mem_mb
 export _JAVA_OPTIONS="-Xms${java_xms_mb}m -Xmx${java_memory}"
+export POLISHER_CALLER="$polisher_caller"
+export ICORN2_ZERO_VAR_SKIP="$icorn2_zero_var_skip"
+export ICORN2_EARLY_STOP="$icorn2_early_stop"
 export ICORN2_MIN_QUAL="$icorn2_min_qual"
 export ICORN2_MAX_CONTIG_SIZE="$icorn2_max_contig_size"
 export ICORN2_COMPRESSION_LEVEL="$compression_level"
@@ -698,3 +740,4 @@ export BOWTIE2_EXTRA_ARGS="$bowtie2_extra_args"
 export PILON_FIX="$pilon_fix"
 export illumina_reads_is_acc corrected_reads_is_acc raw_long_reads_is_acc
 export name telomere_seq_1 telomere_seq_2 debug quality_step compression_level step2b_aligner blast_batch_size
+export polisher_caller parts_icorn2_split icorn2_zero_var_skip icorn2_early_stop step5_bait_organelles step7_reuse_bams step7_parallel max_depth_illumina max_depth_long

@@ -23,6 +23,7 @@ dependencies:
   - bowtie2>=2.5.4
   - bwa>=0.7.18
   - samtools>=1.21
+  - bcftools>=1.21
   - htslib>=1.21
   - bedtools>=2.31.1
   - minimap2>=2.28

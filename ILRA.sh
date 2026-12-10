@@ -132,6 +132,8 @@ if [ "${raw_long_reads_is_acc:-0}" -eq 1 ]; then
 fi
 
 orig_assembly_input="$assembly"
+orig_illumina_input="$illuminaReads"
+orig_corrected_input="$correctedReads"
 if [[ "$assembly" == *.gz ]]; then
 	echo -e "Decompressing gzipped input assembly into $dir/input_assembly.fasta..."
 	pigz -p "$cores" -dc "$assembly" > "$dir/input_assembly.fasta"
@@ -190,6 +192,68 @@ if [[ "$debug" == "all" || "$debug" == "step0" ]]; then
 	fi
 	[ "$debug" == "step0" ] && debug="all"
 	_check_end_step "step0"
+fi
+
+#### Optional Deterministic Read-Depth Cap (-Mdc / -Mdl; evaluated after Step 0 Read QC on full reads)
+if [ "${max_depth_illumina:-0}" -gt 0 ] || [ "${max_depth_long:-0}" -gt 0 ]; then
+	mkdir -p "$dir/0.Read_QC"
+	asm_bp_est=$(awk '!/^>/{b+=length($0)} END{print b+0}' "$assembly")
+	if [ "$asm_bp_est" -gt 0 ]; then
+		if [ "${max_depth_illumina:-0}" -gt 0 ] && [ -n "$illuminaReads" ] && [ -f "${illuminaReads}_1.fastq.gz" ]; then
+			sub_ill_prefix="$dir/0.Read_QC/subsampled_illumina"
+			if [ "$debug_step" != "all" ] && [ "$debug_step" != "step0" ] && [ -s "${sub_ill_prefix}_1.fastq.gz" ] && [ -s "${sub_ill_prefix}_2.fastq.gz" ]; then
+				echo -e "\nReusing existing subsampled Illumina reads (${sub_ill_prefix}_{1,2}.fastq.gz) for resumed run."
+				illuminaReads="$sub_ill_prefix"
+				illumina_reads="$illuminaReads"
+			else
+				r1_bp=$(pigz -p "$cores" -dc "${illuminaReads}_1.fastq.gz" | awk 'NR%4==2{b+=length($0)} END{print b+0}')
+				ill_total_bp=$(( r1_bp * 2 ))
+				target_ill_bp=$(( max_depth_illumina * asm_bp_est ))
+				if [ "$ill_total_bp" -gt $(( target_ill_bp * 11 / 10 )) ]; then
+					ill_frac=$(awk -v t="$target_ill_bp" -v tot="$ill_total_bp" 'BEGIN{printf "%.6f", t/tot}')
+					half_sub=$(( cores > 2 ? cores / 2 : 1 ))
+					echo -e "\nDeterministic Illumina depth cap (-Mdc ${max_depth_illumina}x): downsampling ~$((ill_total_bp / asm_bp_est))x -> ${max_depth_illumina}x (frac=$ill_frac, seed=42)..."
+					seqtk sample -s 42 "${illuminaReads}_1.fastq.gz" "$ill_frac" | pigz -c -"$compression_level" -p "$half_sub" > "${sub_ill_prefix}_1.fastq.gz" &
+					_sp1=$!
+					seqtk sample -s 42 "${illuminaReads}_2.fastq.gz" "$ill_frac" | pigz -c -"$compression_level" -p "$half_sub" > "${sub_ill_prefix}_2.fastq.gz" &
+					_sp2=$!
+					wait "$_sp1" "$_sp2"
+					if [ -s "${sub_ill_prefix}_1.fastq.gz" ] && [ -s "${sub_ill_prefix}_2.fastq.gz" ]; then
+						illuminaReads="$sub_ill_prefix"
+						illumina_reads="$illuminaReads"
+					fi
+				fi
+			fi
+		fi
+		if [ "${max_depth_long:-0}" -gt 0 ] && [ -n "$correctedReads" ] && [ -f "$correctedReads" ]; then
+			lr_ext="fastq"
+			case "$correctedReads" in
+				*.fasta|*.fa|*.fasta.gz|*.fa.gz) lr_ext="fasta" ;;
+			esac
+			sub_lr_file="$dir/0.Read_QC/subsampled_long_reads.${lr_ext}.gz"
+			if [ "$debug_step" != "all" ] && [ "$debug_step" != "step0" ] && [ -s "$sub_lr_file" ]; then
+				echo -e "\nReusing existing subsampled long reads ($sub_lr_file) for resumed run."
+				correctedReads="$sub_lr_file"
+				corrected_reads="$correctedReads"
+			else
+				if [[ "$correctedReads" == *.gz ]]; then
+					lr_total_bp=$(pigz -p "$cores" -dc "$correctedReads" | seqtk seq -A - | awk '!/^>/{b+=length($0)} END{print b+0}')
+				else
+					lr_total_bp=$(seqtk seq -A "$correctedReads" | awk '!/^>/{b+=length($0)} END{print b+0}')
+				fi
+				target_lr_bp=$(( max_depth_long * asm_bp_est ))
+				if [ "$lr_total_bp" -gt $(( target_lr_bp * 11 / 10 )) ]; then
+					lr_frac=$(awk -v t="$target_lr_bp" -v tot="$lr_total_bp" 'BEGIN{printf "%.6f", t/tot}')
+					echo -e "\nDeterministic long-read depth cap (-Mdl ${max_depth_long}x): downsampling ~$((lr_total_bp / asm_bp_est))x -> ${max_depth_long}x (frac=$lr_frac, seed=42)..."
+					seqtk sample -s 42 "$correctedReads" "$lr_frac" | pigz -c -"$compression_level" -p "$cores" > "$sub_lr_file"
+					if [ -s "$sub_lr_file" ]; then
+						correctedReads="$sub_lr_file"
+						corrected_reads="$correctedReads"
+					fi
+				fi
+			fi
+		fi
+	fi
 fi
 
 #### STEP 1: Contig Size Filtering & Header Sanitization
@@ -393,7 +457,7 @@ if [[ "$debug" == "all" || "$debug" == "step4" || "$debug" == "step4i" ]]; then
 		mkdir -p "$dir/4.iCORN2"; cd "$dir/4.iCORN2" || exit 1
 		[ "$debug" != "step4i" ] && rm -rf ./*
 		if [ "$perform_correction" == "yes" ] && [ -f "${illuminaReads}_1.fastq.gz" ]; then
-			echo "iCORN2 parameters: fragment_size=$icorn2_fragment_size, min_qual=$icorn2_min_qual, max_contig=$icorn2_max_contig_size, iterations=$number_iterations_icorn, bowtie2_maxins=$bowtie2_maxins"
+			echo "iCORN2 parameters: caller=$polisher_caller, parts=$parts_icorn2_split, zero_var_skip=$icorn2_zero_var_skip, early_stop=$icorn2_early_stop, fragment_size=$icorn2_fragment_size, min_qual=$icorn2_min_qual, max_contig=$icorn2_max_contig_size, iterations=$number_iterations_icorn, bowtie2_maxins=$bowtie2_maxins"
 			\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" icorn2.serial_bowtie2.sh \
 				"$illuminaReads" "$icorn2_fragment_size" "$dir/3.ABACAS2/03b.assembly.fa" \
 				1 "$number_iterations_icorn" "$blocks_size" "$cores" "$java_memory" \
@@ -496,53 +560,80 @@ if [[ "$debug" == "all" || "$debug" == "step5" ]]; then
 		rm -rf ./*
 		echo -e "\n\nSTEP 5: Circlator circularization starting... ($(date))\n"
 		if grep -q -E "$seqs_circl" "$step4_fa"; then
-			\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" meryl count k="$winnowmap_kmer" threads="$cores" output merylDB "$step4_fa" &> meryl_count_log_out.txt
-			meryl print greater-than distinct="$winnowmap_distinct" merylDB > "repetitive_k${winnowmap_kmer}.txt" 2> meryl_print_log_out.txt
 			wm_preset="map-pb"
 			[ "$seq_technology" == "ont" ] && wm_preset="map-ont"
-			winnowmap -W "repetitive_k${winnowmap_kmer}.txt" -ax "$wm_preset" -t "$cores" "$step4_fa" "$correctedReads" 2>> mapping_corrected_reads_log_out.txt \
-				| samtools view -@ "$cores" -O "bam,level=$compression_level" -F 260 -F 2048 -o Mapped.corrected.04.bam -
+			rm -f ForCirc.reads.fasta ForCirc.Ref.fasta List.circular_sequences.fofn .circ_seen_ids.tmp Mapped.corrected.04.bam
+
+			if [ "${step5_bait_organelles:-yes}" == "yes" ]; then
+				grep "^>" "$step4_fa" | sed 's/^>//; s/[[:space:]].*//' | grep -E "$seqs_circl" > .organelle_target_ids.txt
+				samtools faidx "$step4_fa" $(cat .organelle_target_ids.txt) > ForCirc.BaitRef.fasta
+				\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" minimap2 -x "$wm_preset" -t "$cores" --secondary=no ForCirc.BaitRef.fasta "$correctedReads" 2>> mapping_corrected_reads_log_out.txt \
+					| cut -f1 | sort -u > .baited_read_ids.txt
+				if [ -s .baited_read_ids.txt ]; then
+					echo -e "Step 5 organelle baiting (-S5b yes): baited $(wc -l < .baited_read_ids.txt) candidate long read(s); mapping competitively against full assembly..."
+					seqtk subseq "$correctedReads" .baited_read_ids.txt > .baited_long_reads.fq
+					\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" meryl count k="$winnowmap_kmer" threads="$cores" output merylDB "$step4_fa" &> meryl_count_log_out.txt
+					meryl print greater-than distinct="$winnowmap_distinct" merylDB > "repetitive_k${winnowmap_kmer}.txt" 2> meryl_print_log_out.txt
+					winnowmap -W "repetitive_k${winnowmap_kmer}.txt" -ax "$wm_preset" -t "$cores" "$step4_fa" .baited_long_reads.fq 2>> mapping_corrected_reads_log_out.txt \
+						| samtools view -@ "$cores" -O "bam,level=$compression_level" -F 260 -F 2048 -o Mapped.corrected.04.bam -
+				else
+					echo -e "WARNING: Step 5 organelle baiting found 0 candidate long reads mapping to '$seqs_circl'."
+				fi
+				rm -f .baited_long_reads.fq .baited_read_ids.txt .organelle_target_ids.txt ForCirc.BaitRef.fasta ForCirc.BaitRef.fasta.fai 2>/dev/null || true
+			else
+				\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" meryl count k="$winnowmap_kmer" threads="$cores" output merylDB "$step4_fa" &> meryl_count_log_out.txt
+				meryl print greater-than distinct="$winnowmap_distinct" merylDB > "repetitive_k${winnowmap_kmer}.txt" 2> meryl_print_log_out.txt
+				winnowmap -W "repetitive_k${winnowmap_kmer}.txt" -ax "$wm_preset" -t "$cores" "$step4_fa" "$correctedReads" 2>> mapping_corrected_reads_log_out.txt \
+					| samtools view -@ "$cores" -O "bam,level=$compression_level" -F 260 -F 2048 -o Mapped.corrected.04.bam -
+			fi
 
 			# Single-pass multithreaded BAM scan extracting all organelle reads & matched contig IDs simultaneously
-			rm -f ForCirc.reads.fasta ForCirc.Ref.fasta List.circular_sequences.fofn .circ_seen_ids.tmp
-			samtools view -@ "$cores" Mapped.corrected.04.bam \
-				| awk -v pat="$seqs_circl" -v idfile=".circ_seen_ids.tmp" '
-					$3 ~ pat {
-						print ">"$1"\n"$10
-						if (!seen[$3]++) print $3 > idfile
-					}
-				' > ForCirc.reads.fasta
+			if [ -s Mapped.corrected.04.bam ]; then
+				samtools view -@ "$cores" Mapped.corrected.04.bam \
+					| awk -v pat="$seqs_circl" -v idfile=".circ_seen_ids.tmp" '
+						$3 ~ pat {
+							print ">"$1"\n"$10
+							if (!seen[$3]++) print $3 > idfile
+						}
+					' > ForCirc.reads.fasta
+			fi
 			if [ -s .circ_seen_ids.tmp ]; then
 				sort -u .circ_seen_ids.tmp > List.circular_sequences.fofn
 				samtools faidx "$step4_fa" $(cat List.circular_sequences.fofn) > ForCirc.Ref.fasta
 			fi
 			rm -f .circ_seen_ids.tmp
-			awk 'BEGIN {RS = ">"; FS = "\n"; ORS = ""} {if ($2) print ">"$0}' ForCirc.reads.fasta > ForCirc.reads_2.fasta
-			awk 'BEGIN {RS = ">"; FS = "\n"; ORS = ""} {if ($2) print ">"$0}' ForCirc.Ref.fasta > ForCirc.Ref_2.fasta
+			[ -f ForCirc.reads.fasta ] && awk 'BEGIN {RS = ">"; FS = "\n"; ORS = ""} {if ($2) print ">"$0}' ForCirc.reads.fasta > ForCirc.reads_2.fasta
+			[ -f ForCirc.Ref.fasta ] && awk 'BEGIN {RS = ">"; FS = "\n"; ORS = ""} {if ($2) print ">"$0}' ForCirc.Ref.fasta > ForCirc.Ref_2.fasta
 
-			circ_dt_args=()
-			if [ "$circlator_data_type" != "auto" ]; then
-				circ_dt_args=(--data_type "$circlator_data_type")
-			elif [ "$seq_technology" == "ont" ]; then
-				circ_dt_args=(--data_type "nanopore-corrected")
-			fi
-			CIRC_PY=$(head -n 1 "$(command -v circlator)" | sed 's/^#!//; s/[[:space:]].*//')
-			[ ! -x "$CIRC_PY" ] && CIRC_PY="python3"
-			\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" "$CIRC_PY" -c '
+			if [ -s ForCirc.Ref_2.fasta ] && [ -s ForCirc.reads_2.fasta ]; then
+				circ_dt_args=()
+				if [ "$circlator_data_type" != "auto" ]; then
+					circ_dt_args=(--data_type "$circlator_data_type")
+				elif [ "$seq_technology" == "ont" ]; then
+					circ_dt_args=(--data_type "nanopore-corrected")
+				fi
+				CIRC_PY=$(head -n 1 "$(command -v circlator)" | sed 's/^#!//; s/[[:space:]].*//')
+				[ ! -x "$CIRC_PY" ] && CIRC_PY="python3"
+				\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" "$CIRC_PY" -c '
 import re, sys, circlator.external_progs as ep, circlator.tasks.all
 ep.prog_to_version_cmd["canu"] = ("-version", re.compile(r"^[Cc]anu\s+\D*([\d][\d\.]*)"))
 sys.argv = ["circlator all"] + sys.argv[1:]
 circlator.tasks.all.run()
 ' --threads "$cores" "${circ_dt_args[@]}" --merge_min_id "$circlator_min_id" --merge_min_length "$circlator_min_len" \
-				ForCirc.Ref_2.fasta ForCirc.reads_2.fasta Out.Circ &> circlator_log_out.txt
-			rm -rf "$dir/5.Circlator/merylDB"
+					ForCirc.Ref_2.fasta ForCirc.reads_2.fasta Out.Circ &> circlator_log_out.txt
+				rm -rf "$dir/5.Circlator/merylDB"
 
-			ILRA.deleteContigs.pl List.circular_sequences.fofn "$step4_fa" 05.assembly.fa
-			if [ ! -s "$dir/5.Circlator/Out.Circ/06.fixstart.fasta" ]; then
-				echo -e "WARNING: Circlator did not produce 06.fixstart.fasta (check circlator_log_out.txt). Keeping un-circularized contigs."
-				ln -sf "$step4_fa" 05.assembly.fa
+				ILRA.deleteContigs.pl List.circular_sequences.fofn "$step4_fa" 05.assembly.fa
+				if [ ! -s "$dir/5.Circlator/Out.Circ/06.fixstart.fasta" ]; then
+					echo -e "WARNING: Circlator did not produce 06.fixstart.fasta (check circlator_log_out.txt). Keeping un-circularized contigs."
+					ln -sf "$step4_fa" 05.assembly.fa
+				else
+					cat Out.Circ/06.fixstart.fasta >> 05.assembly.fa
+				fi
 			else
-				cat Out.Circ/06.fixstart.fasta >> 05.assembly.fa
+				rm -rf "$dir/5.Circlator/merylDB"
+				echo -e "WARNING: No reads mapped competitively to '$seqs_circl' contigs. Keeping un-circularized contigs."
+				ln -sf "$step4_fa" 05.assembly.fa
 			fi
 		else
 			echo -e "No contig names matched circularization regex '$seqs_circl': skipping Circlator."
@@ -727,12 +818,18 @@ if [[ "$debug" == "all" || "$debug" == "step6" ]]; then
 	_check_end_step "step6"
 fi
 
-#### Link input data references
+#### Link input data references (always link original user inputs, even when -Mdc/-Mdl subsampling is active)
 mkdir -p "$dir/data"
 ln -sf "$orig_assembly_input" "$dir/data/"
-if [ -n "$illuminaReads" ] && [ -f "${illuminaReads}_1.fastq.gz" ]; then
+if [ -n "$orig_illumina_input" ] && [ -f "${orig_illumina_input}_1.fastq.gz" ]; then
+	ln -sf "${orig_illumina_input}_1.fastq.gz" "$dir/data/"
+	ln -sf "${orig_illumina_input}_2.fastq.gz" "$dir/data/"
+elif [ -n "$illuminaReads" ] && [ -f "${illuminaReads}_1.fastq.gz" ]; then
 	ln -sf "${illuminaReads}_1.fastq.gz" "$dir/data/"
 	ln -sf "${illuminaReads}_2.fastq.gz" "$dir/data/"
+fi
+if [ -n "$orig_corrected_input" ] && [ -f "$orig_corrected_input" ]; then
+	ln -sf "$orig_corrected_input" "$dir/data/"
 fi
 
 #### STEP 7: Assembly Evaluation, Telomeres, Synteny, MultiQC, AI Insights & Sphinx Report
@@ -833,204 +930,284 @@ if [[ "$debug" == "all" || "$debug" == "step7" || "$quality_step" == "yes" ]]; t
 	fi
 	cd "$dir/7.Stats" || exit 1
 
-	# QUAST (pre-ILRA and post-ILRA evaluated side-by-side; fixes Bug #3 `[ "$top_level" = "E" ]`!)
-	echo -e "\nRunning QUAST (top_level=$top_level)..."
-	quast_cmd=(quast.py "$assembly" "../$name.ILRA.fasta" --threads "$cores" --labels "${name}_preILRA,${name}")
-	[ "$top_level" = "E" ] && quast_cmd+=(--eukaryote)
-	[ -n "$quast_sv_flag" ] && quast_cmd+=("$quast_sv_flag")
-	[ -n "$reference" ] && quast_cmd+=(-r "$reference")
-	[ -n "$gff_file" ] && quast_cmd+=(-g "$gff_file")
-	if [ -n "$reference" ] && [ -n "$illuminaReads" ] && [ -f "${illuminaReads}_1.fastq.gz" ]; then
-		quast_cmd+=(--pe1 "${illuminaReads}_1.fastq.gz" --pe2 "${illuminaReads}_2.fastq.gz")
-	fi
+	# Assembly metric JSONs (fast; run upfront before heavy QC branches)
+	(
+		mkdir -p "$dir/7.Stats/asm2stats_results"; cd "$dir/7.Stats/asm2stats_results" || exit 1
+		asm2stats.pl "$dir/$name.ILRA.fasta" > output.json &
+		_a1=$!
+		asm2stats.minmaxgc.pl "$dir/$name.ILRA.fasta" > output.minmaxgc.json &
+		_a2=$!
+		wait "$_a1" "$_a2" || true
+	)
+	cd "$dir/7.Stats" || exit 1
+
+	# Convert FASTA long reads to temporary FASTQ.gz once upfront if needed by QUAST (-r) or Tapestry (weave)
+	lr_fq_for_qc=""
 	tmp_quast_lr=""
-	if [ -n "$reference" ] && [ -n "$correctedReads" ] && [ -f "$correctedReads" ]; then
-		lr_flag="--pacbio"
-		[ "$long_reads_quast_mode" == "ont2d" ] && lr_flag="--nanopore"
-		if [[ "$correctedReads" == *.fasta.gz || "$correctedReads" == *.fa.gz ]]; then
-			tmp_quast_lr="$PWD/$(basename "$correctedReads").fq.gz"
-			pigz -p "$cores" -dc "$correctedReads" | seqtk seq -F '#' - | pigz -c -p "$cores" --fast > "$tmp_quast_lr"
-			quast_cmd+=("$lr_flag" "$tmp_quast_lr")
-		elif [[ "$correctedReads" == *.fasta || "$correctedReads" == *.fa ]]; then
-			tmp_quast_lr="$PWD/$(basename "$correctedReads").fq.gz"
-			seqtk seq -F '#' "$correctedReads" | pigz -c -p "$cores" --fast > "$tmp_quast_lr"
-			quast_cmd+=("$lr_flag" "$tmp_quast_lr")
-		else
-			quast_cmd+=("$lr_flag" "$correctedReads")
+	if [ -n "$correctedReads" ] && [ -f "$correctedReads" ]; then
+		if [ -n "$reference" ] || command -v weave >/dev/null 2>&1; then
+			case "$correctedReads" in
+				*.fasta.gz|*.fa.gz)
+					tmp_quast_lr="$dir/7.Stats/tmp_long_reads_qc.fq.gz"
+					pigz -p "$cores" -dc "$correctedReads" | seqtk seq -F '#' - | pigz -c -p "$cores" --fast > "$tmp_quast_lr"
+					lr_fq_for_qc="$tmp_quast_lr" ;;
+				*.fasta|*.fa)
+					tmp_quast_lr="$dir/7.Stats/tmp_long_reads_qc.fq.gz"
+					seqtk seq -F '#' "$correctedReads" | pigz -c -p "$cores" --fast > "$tmp_quast_lr"
+					lr_fq_for_qc="$tmp_quast_lr" ;;
+				*)
+					lr_fq_for_qc="$correctedReads" ;;
+			esac
 		fi
 	fi
-	\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" "${quast_cmd[@]}" &> quast.py_log_out.txt
 
-	# BUSCO (pre-ILRA and post-ILRA; explicit predictor support + concurrent run when lineage is local)
-	echo -e "\nRunning BUSCO (predictor=$busco_predictor, lineage=${quality_step_busco_db:-auto})..."
-	busco_help_txt=$(busco --help 2>&1 || true)
-	busco_pred_flags=()
-	if [ "$top_level" = "E" ]; then
-		case "$busco_predictor" in
-			metaeuk)
-				echo "$busco_help_txt" | grep -Eq '(^|[[:space:],])--metaeuk([[:space:],]|$)' && busco_pred_flags=(--metaeuk) ;;
-			augustus)
-				echo "$busco_help_txt" | grep -Eq '(^|[[:space:],])--augustus([[:space:],]|$)' && busco_pred_flags=(--augustus) ;;
-			miniprot)
-				echo "$busco_help_txt" | grep -Eq '(^|[[:space:],])--miniprot([[:space:],]|$)' && busco_pred_flags=(--miniprot) ;;
-		esac
-	fi
-	pre_label="$(basename "$assembly" | sed -E 's/\.(fasta|fa|fna).*//')_preILRA"
-	if [ -n "$quality_step_busco_db" ]; then
-		busco_dl_flags=(--download_path "$dir/7.Stats/busco_results/downloads")
-		if [ -d "$quality_step_busco_db" ] && [ "$cores" -ge 8 ]; then
-			busco_dl_flags=(--offline)
-			half_busco=$(( cores / 2 ))
-			\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "../$name.ILRA.fasta" -o "$name" -m genome -f -c "$half_busco" \
-				--lineage_dataset "$quality_step_busco_db" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" "${busco_dl_flags[@]}" &> busco_post.log &
-			bp1=$!
-			\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "$assembly" -o "$pre_label" -m genome -f -c "$half_busco" \
-				--lineage_dataset "$quality_step_busco_db" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" "${busco_dl_flags[@]}" &> busco_pre.log &
-			bp2=$!
-			wait "$bp1" "$bp2" || true
-			cat busco_post.log busco_pre.log > busco_log_out.txt && rm -f busco_post.log busco_pre.log
-		else
-			[ -d "$quality_step_busco_db" ] && busco_dl_flags=(--offline)
-			\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "../$name.ILRA.fasta" -o "$name" -m genome -f -c "$cores" \
-				--lineage_dataset "$quality_step_busco_db" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" "${busco_dl_flags[@]}" &> busco_log_out.txt
-			\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "$assembly" -o "$pre_label" -m genome -f -c "$cores" \
-				--lineage_dataset "$quality_step_busco_db" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" "${busco_dl_flags[@]}" &>> busco_log_out.txt
-		fi
-	else
-		if [ "$top_level" = "E" ]; then
-			auto_flag="--auto-lineage-euk"
-		elif [ "$top_level" = "P" ]; then
-			auto_flag="--auto-lineage-prok"
-		else
-			auto_flag="--auto-lineage"
-		fi
-		\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "../$name.ILRA.fasta" -o "$name" -m genome -f -c "$cores" \
-			"$auto_flag" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" --download_path "$dir/7.Stats/busco_results/downloads" &> busco_log_out.txt
-		\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "$assembly" -o "$pre_label" -m genome -f -c "$cores" \
-			"$auto_flag" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" --download_path "$dir/7.Stats/busco_results/downloads" &>> busco_log_out.txt
-	fi
-	rm -rf "$dir/7.Stats/busco_results/downloads"
-	busco_cogeqc_plots.R "$dir/7.Stats/busco_results" || true
+	# Branch A: QUAST (with bwa-mem3 + minimap2 BAM pre-alignment when -S7b yes) + Tapestry (multithreaded subsampling + indexed SQLite)
+	_run_step7_quast_tapestry() {
+		local b_thr="$1"
+		(
+			cd "$dir/7.Stats" || exit 1
+			echo -e "\nRunning QUAST (top_level=$top_level, threads=$b_thr, reuse_bams=$step7_reuse_bams)..."
+			local quast_cmd=(quast.py "$assembly" "$dir/$name.ILRA.fasta" --threads "$b_thr" --labels "${name}_preILRA,${name}")
+			[ "$top_level" = "E" ] && quast_cmd+=(--eukaryote)
+			[ -n "$quast_sv_flag" ] && quast_cmd+=("$quast_sv_flag")
+			[ -n "$reference" ] && quast_cmd+=(-r "$reference")
+			[ -n "$gff_file" ] && quast_cmd+=(-g "$gff_file")
 
-	# Synteny & structural rearrangements (SyRI + plotsr)
-	if [ -n "$reference" ]; then
-		echo -e "\nRunning SyRI & plotsr..."
-		mkdir -p "$dir/7.Stats/plotsr_results"; cd "$dir/7.Stats/plotsr_results" || exit 1
-		ln -sf "../../$name.ILRA.fasta" assembly_ILRA.fasta; ln -sf "$reference" ref.fa
-		paste \
-			<(for f in $(grep ">" ref.fa | awk '{print $1}' | sort); do grep ">" assembly_ILRA.fasta | awk '{print $1}' | sort | grep -F "${f:1}" | head -1 | sed 's/^>//'; done) \
-			<(for f in $(grep ">" ref.fa | awk '{print $1}' | sort); do if grep ">" assembly_ILRA.fasta | awk '{print $1}' | grep -q -F "${f:1}"; then echo "${f:1}"; fi; done) \
-			| awk 'NF==2 {print $0}' > contigs_pairs.txt
-		if [ -s contigs_pairs.txt ]; then
-			seqkit replace -p "(.+)" -r '{kv}' -k contigs_pairs.txt -j "$cores" -m to_remove --quiet assembly_ILRA.fasta \
-				| awk '!/to_remove/' RS=">" ORS=">" | sed 's,>$,,g' > assembly_ILRA_reduced_comp_ref.fasta
-			awk 'NR==FNR {keep[$2]=1; next} /^>/ {id=substr($1,2); ok=(id in keep)} ok {print}' contigs_pairs.txt <(ILRA.fasta2singleLine.pl ref.fa) > ref_reduced_comp_assembly.fasta
-			samtools faidx ref_reduced_comp_assembly.fasta
-			picard CreateSequenceDictionary -R ref_reduced_comp_assembly.fasta -O ref_reduced_comp_assembly.fasta.dict &> indexing_ref_log_out.txt || true
-			meryl count k=19 threads="$cores" output merylDB assembly_ILRA_reduced_comp_ref.fasta &> meryl_count_log_out.txt
-			meryl print greater-than distinct="$winnowmap_distinct" merylDB > repetitive_k19.txt 2> meryl_print_log_out.txt
-			winnowmap -W repetitive_k19.txt -ax asm5 --eqx -t "$cores" ref_reduced_comp_assembly.fasta assembly_ILRA_reduced_comp_ref.fasta 2> winnowmap_log_out.txt \
-				| samtools view -@ "$cores" -O "bam,level=$compression_level" -F 260 -F 2048 -o plotsr_fix.bam -
-			# Notice: winnowmap --eqx emits =/X CIGAR directly and SyRI -F B reads BAM directly (no uncompressed .sam written!)
-			\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" syri -c plotsr_fix.bam -r ref_reduced_comp_assembly.fasta -q assembly_ILRA_reduced_comp_ref.fasta -F B --nc "$cores" --seed 1 --dir . --prefix plotsr_ &> syri_log_out.txt || true
-			if [ -s plotsr_syri.out ]; then
-				printf '#file\tname\ttags\n%s/ref_reduced_comp_assembly.fasta\treference\tlw:1.5\n%s/assembly_ILRA_reduced_comp_ref.fasta\tassembly\tlw:1.5\n' "$PWD" "$PWD" > genomes.txt
-				plotsr --sr plotsr_syri.out --genomes genomes.txt -o plotsr_assembly_reference_plot.pdf &>> syri_log_out.txt || true
-			fi
-			rm -rf merylDB plotsr_fix.bam
-		fi
-
-		# NGenomeSyn multi-contig synteny (pre-filtered via single multithreaded minimap2 pass to skip O(N*M) non-syntenic spawns)
-		ngsyn_bin=""
-		if command -v GetTwoGenomeSyn.pl >/dev/null 2>&1; then
-			_w=$(command -v GetTwoGenomeSyn.pl)
-			if [ -f "$(dirname "$_w")/NGenomeSyn-1.41/bin/GetTwoGenomeSyn.pl" ]; then
-				ngsyn_bin="$(dirname "$_w")/NGenomeSyn-1.41/bin/GetTwoGenomeSyn.pl"
-			else
-				ngsyn_bin="$_w"
-			fi
-		fi
-		if [ -n "$ngsyn_bin" ]; then
-			mkdir -p "$dir/7.Stats/NGenomeSyn"; cd "$dir/7.Stats/NGenomeSyn" || exit 1
-			awk '{ if (substr($0, 1, 1)==">") {sub(/[[:space:]].*/, "", $0); filename=(substr($0,2) "_first.fa")} print $0 >> filename; close(filename) }' "../../$name.ILRA.fasta"
-			awk '{ if (substr($0, 1, 1)==">") {sub(/[[:space:]].*/, "", $0); filename=(substr($0,2) "_second.fa")} print $0 >> filename; close(filename) }' "$reference"
-			minimap2 -x asm20 -t "$cores" "$reference" "../../$name.ILRA.fasta" 2>> GetTwoGenomeSyn.pl_log_out.txt \
-				| awk -v ml="$ngenomesyn_min_len" '$10 >= ml || $11 >= ml {print $1"\t"$6}' | sort -u > .syntenic_pairs.tsv
-			if [ -s .syntenic_pairs.tsv ]; then
-				ng_threads=$(( cores / (blocks_size > 0 ? blocks_size : 1) ))
-				[ "$ng_threads" -lt 1 ] && ng_threads=1
-				export ngsyn_bin ngenomesyn_min_len ng_threads
-				parallel --colsep '\t' -j "$blocks_size" '
-					f1="{1}_first.fa"; f2="{2}_second.fa"
-					if [ -f "$f1" ] && [ -f "$f2" ]; then
-						len1=$(assembly-stats "$f1" | grep sum | sed "s/^sum = //;s/, .*//")
-						len2=$(assembly-stats "$f2" | grep sum | sed "s/^sum = //;s/, .*//")
-						perl "$ngsyn_bin" -InGenomeA "$f1" -InGenomeB "$f2" -OutPrefix "${f1%.*}vs${f2%.*}" \
-							-MappingBin minimap2 -MinAlgLen "$ngenomesyn_min_len" -MinLenA "$len1" -MinLenB "$len2" -NumThreads "$ng_threads" &>> GetTwoGenomeSyn.pl_log_out.txt || true
+			local used_prealigned_bams=0
+			local q_work="$dir/7.Stats/quast_align_work"
+			if [ "${step7_reuse_bams:-yes}" == "yes" ] && [ "$quast_sv" != "yes" ] && [ -n "$reference" ] && [ -x "$CURRENT_DIR_SCRIPTS/prepare_quast_bams.sh" ]; then
+				if { [ -n "$illuminaReads" ] && [ -f "${illuminaReads}_1.fastq.gz" ]; } || [ -n "$lr_fq_for_qc" ]; then
+					\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" "$CURRENT_DIR_SCRIPTS/prepare_quast_bams.sh" \
+						"$assembly" "$dir/$name.ILRA.fasta" "$reference" \
+						"${illuminaReads:-}" "${lr_fq_for_qc:-}" "$seq_technology" \
+						"$b_thr" "$compression_level" "$q_work" "$step2b_aligner" &> "$dir/7.Stats/prepare_quast_bams_log_out.txt" || true
+					if [ -s "$q_work/pre_quast.bam" ] && [ -s "$q_work/post_quast.bam" ] && [ -s "$q_work/ref_quast.bam" ]; then
+						quast_cmd+=(--bam "$q_work/pre_quast.bam,$q_work/post_quast.bam" --ref-bam "$q_work/ref_quast.bam")
+						used_prealigned_bams=1
 					fi
-				' :::: .syntenic_pairs.tsv
+				fi
 			fi
-			rm -f ./*.fa .syntenic_pairs.tsv
-			tar -cf NGenomeSyn_full_out.tar . &>> GetTwoGenomeSyn.pl_log_out.txt || true
-			find . -maxdepth 1 -type f ! -name "*.png" ! -name "*.pdf" ! -name "*.svg" ! -name "*.tar" ! -name "*_log_out.txt" -delete 2>/dev/null || true
-		fi
-	fi
+			if [ "$used_prealigned_bams" -eq 0 ]; then
+				if [ -n "$reference" ] && [ -n "$illuminaReads" ] && [ -f "${illuminaReads}_1.fastq.gz" ]; then
+					quast_cmd+=(--pe1 "${illuminaReads}_1.fastq.gz" --pe2 "${illuminaReads}_2.fastq.gz")
+				fi
+				if [ -n "$reference" ] && [ -n "$lr_fq_for_qc" ] && [ -f "$lr_fq_for_qc" ]; then
+					local lr_flag="--pacbio"
+					[ "$long_reads_quast_mode" == "ont2d" ] && lr_flag="--nanopore"
+					quast_cmd+=("$lr_flag" "$lr_fq_for_qc")
+				fi
+			fi
+			\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" "${quast_cmd[@]}" &> "$dir/7.Stats/quast.py_log_out.txt" || true
+			rm -rf "$q_work" 2>/dev/null || true
 
-	# Assembly metric JSONs & BlobTools snail plot
-	mkdir -p "$dir/7.Stats/asm2stats_results"; cd "$dir/7.Stats/asm2stats_results" || exit 1
-	asm2stats.pl "../../$name.ILRA.fasta" > output.json &
-	_a1=$!
-	asm2stats.minmaxgc.pl "../../$name.ILRA.fasta" > output.minmaxgc.json &
-	_a2=$!
-	wait "$_a1" "$_a2" || true
+			if [ -n "$lr_fq_for_qc" ] && [ -f "$lr_fq_for_qc" ] && command -v weave >/dev/null 2>&1; then
+				mkdir -p "$dir/7.Stats/tapestry_results/out"; cd "$dir/7.Stats/tapestry_results" || exit 1
+				IFS=',' read -r -a tap_extra <<< "$tapestry_extra_motifs"
+				local tap_motifs=() _m
+				for _m in "${tap_extra[@]}" "$telomere_seq_1" "$telomere_seq_2"; do
+					[ -n "$_m" ] && tap_motifs+=("$_m")
+				done
+				local tap_asm_bp
+				tap_asm_bp=$(awk '!/^>/{b+=length($0)} END{print b+0}' "$dir/$name.ILRA.fasta")
+				if [ "$tap_asm_bp" -gt 0 ] && [ ! -s out/reads.fastq.gz ]; then
+					pigz -p "$b_thr" -dc "$lr_fq_for_qc" \
+						| awk -v asm_bp="$tap_asm_bp" '
+							NR%4==1 {h=$0; next}
+							NR%4==2 {s=$0; l=length(s); next}
+							NR%4==3 {p=$0; next}
+							NR%4==0 {
+								if (l >= 10000) {
+									printf "%s\n%s\n%s\n%s\n", h, s, p, $0
+									sb += l
+									if (sb * 2 > 99 * asm_bp) exit
+								}
+							}
+						' | pigz -c -p "$b_thr" --fast > out/reads.fastq.gz || rm -f out/reads.fastq.gz
+				fi
+				weave -a "$dir/$name.ILRA.fasta" -r "$lr_fq_for_qc" -t "${tap_motifs[@]}" -o out -c "$b_thr" &> weave_log_out.txt || true
+				if [ -d out ]; then
+					find out -maxdepth 1 -type f ! -name "*.tsv" ! -name "*.html" -delete 2>/dev/null || true
+				fi
+			fi
+		)
+	}
 
-	if command -v blobtools >/dev/null 2>&1; then
-		mkdir -p "$dir/7.Stats/blobdir_results"; cd "$dir/7.Stats/blobdir_results" || exit 1
-		busco_tsv=""
-		if [ -d "../busco_results/${name}" ]; then
-			busco_tsv=$(find "../busco_results/${name}" -name "full_table.tsv" | grep -v auto_lineage | head -1)
-		fi
-		[ -z "$busco_tsv" ] && busco_tsv=$(find ../busco_results/ -path "*${name}*" -name "full_table.tsv" | grep -v "_preILRA/" | grep -v auto_lineage | head -1)
-		if [ -n "$busco_tsv" ]; then
-			blobtools create --fasta "$dir/$name.ILRA.fasta" --busco "$busco_tsv" "$PWD" &> blobtools.log || true
-		else
-			blobtools create --fasta "$dir/$name.ILRA.fasta" "$PWD" &> blobtools.log || true
-		fi
-		if [ -f "$PWD/meta.json" ]; then
-			python3 -c '
+	# Branch B: BUSCO (pre- and post-ILRA + cogeqc plots) -> BlobTools snail plot
+	_run_step7_busco_blobtools() {
+		local b_thr="$1"
+		(
+			cd "$dir/7.Stats" || exit 1
+			echo -e "\nRunning BUSCO (predictor=$busco_predictor, lineage=${quality_step_busco_db:-auto}, threads=$b_thr)..."
+			local busco_help_txt busco_pred_flags=() pre_label busco_dl_flags auto_flag half_busco bp1 bp2
+			busco_help_txt=$(busco --help 2>&1 || true)
+			if [ "$top_level" = "E" ]; then
+				case "$busco_predictor" in
+					metaeuk)
+						echo "$busco_help_txt" | grep -Eq '(^|[[:space:],])--metaeuk([[:space:],]|$)' && busco_pred_flags=(--metaeuk) ;;
+					augustus)
+						echo "$busco_help_txt" | grep -Eq '(^|[[:space:],])--augustus([[:space:],]|$)' && busco_pred_flags=(--augustus) ;;
+					miniprot)
+						echo "$busco_help_txt" | grep -Eq '(^|[[:space:],])--miniprot([[:space:],]|$)' && busco_pred_flags=(--miniprot) ;;
+				esac
+			fi
+			pre_label="$(basename "$assembly" | sed -E 's/\.(fasta|fa|fna).*//')_preILRA"
+			if [ -n "$quality_step_busco_db" ]; then
+				busco_dl_flags=(--download_path "$dir/7.Stats/busco_results/downloads")
+				if [ -d "$quality_step_busco_db" ] && [ "$b_thr" -ge 8 ]; then
+					busco_dl_flags=(--offline)
+					half_busco=$(( b_thr / 2 ))
+					\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "$dir/$name.ILRA.fasta" -o "$name" -m genome -f -c "$half_busco" \
+						--lineage_dataset "$quality_step_busco_db" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" "${busco_dl_flags[@]}" &> busco_post.log &
+					bp1=$!
+					\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "$assembly" -o "$pre_label" -m genome -f -c "$half_busco" \
+						--lineage_dataset "$quality_step_busco_db" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" "${busco_dl_flags[@]}" &> busco_pre.log &
+					bp2=$!
+					wait "$bp1" "$bp2" || true
+					cat busco_post.log busco_pre.log > busco_log_out.txt && rm -f busco_post.log busco_pre.log
+				else
+					[ -d "$quality_step_busco_db" ] && busco_dl_flags=(--offline)
+					\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "$dir/$name.ILRA.fasta" -o "$name" -m genome -f -c "$b_thr" \
+						--lineage_dataset "$quality_step_busco_db" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" "${busco_dl_flags[@]}" &> busco_log_out.txt || true
+					\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "$assembly" -o "$pre_label" -m genome -f -c "$b_thr" \
+						--lineage_dataset "$quality_step_busco_db" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" "${busco_dl_flags[@]}" &>> busco_log_out.txt || true
+				fi
+			else
+				if [ "$top_level" = "E" ]; then
+					auto_flag="--auto-lineage-euk"
+				elif [ "$top_level" = "P" ]; then
+					auto_flag="--auto-lineage-prok"
+				else
+					auto_flag="--auto-lineage"
+				fi
+				\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "$dir/$name.ILRA.fasta" -o "$name" -m genome -f -c "$b_thr" \
+					"$auto_flag" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" --download_path "$dir/7.Stats/busco_results/downloads" &> busco_log_out.txt || true
+				\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "$assembly" -o "$pre_label" -m genome -f -c "$b_thr" \
+					"$auto_flag" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" --download_path "$dir/7.Stats/busco_results/downloads" &>> busco_log_out.txt || true
+			fi
+			rm -rf "$dir/7.Stats/busco_results/downloads"
+			busco_cogeqc_plots.R "$dir/7.Stats/busco_results" || true
+
+			if command -v blobtools >/dev/null 2>&1; then
+				mkdir -p "$dir/7.Stats/blobdir_results"; cd "$dir/7.Stats/blobdir_results" || exit 1
+				local busco_tsv=""
+				if [ -d "../busco_results/${name}" ]; then
+					busco_tsv=$(find "../busco_results/${name}" -name "full_table.tsv" | grep -v auto_lineage | head -1)
+				fi
+				[ -z "$busco_tsv" ] && busco_tsv=$(find ../busco_results/ -path "*${name}*" -name "full_table.tsv" | grep -v "_preILRA/" | grep -v auto_lineage | head -1)
+				if [ -n "$busco_tsv" ]; then
+					blobtools create --fasta "$dir/$name.ILRA.fasta" --busco "$busco_tsv" "$PWD" &> blobtools.log || true
+				else
+					blobtools create --fasta "$dir/$name.ILRA.fasta" "$PWD" &> blobtools.log || true
+				fi
+				if [ -f "$PWD/meta.json" ]; then
+					python3 -c '
 from blobtk import plot
 plot.snail(blobdir=".", output="blobdir_results.snail.png")
 plot.snail(blobdir=".", output="blobdir_results.snail.svg")
 ' &>> blobtools.log || blobtools view --plot --view snail "$PWD" &>> blobtools.log || true
-		fi
-	fi
+				fi
+			fi
+		)
+	}
 
-	# Tapestry telomere & long-read coverage viewer (reuses converted tmp_quast_lr if already created)
-	if [ -n "$correctedReads" ] && command -v weave >/dev/null 2>&1; then
-		mkdir -p "$dir/7.Stats/tapestry_results"; cd "$dir/7.Stats/tapestry_results" || exit 1
-		IFS=',' read -r -a tap_extra <<< "$tapestry_extra_motifs"
-		tap_motifs=()
-		for _m in "${tap_extra[@]}" "$telomere_seq_1" "$telomere_seq_2"; do
-			[ -n "$_m" ] && tap_motifs+=("$_m")
-		done
-		if [ -n "$tmp_quast_lr" ] && [ -s "$tmp_quast_lr" ]; then
-			weave -a "../../$name.ILRA.fasta" -r "$tmp_quast_lr" -t "${tap_motifs[@]}" -o out -c "$cores" &> weave_log_out.txt || true
-		elif [[ "$correctedReads" == *.fasta.gz || "$correctedReads" == *.fa.gz ]]; then
-			pigz -p "$cores" -dc "$correctedReads" | seqtk seq -F '#' - | pigz -c -"$compression_level" -p "$cores" > "$(basename "$correctedReads").fq.gz"
-			weave -a "../../$name.ILRA.fasta" -r "$(basename "$correctedReads").fq.gz" -t "${tap_motifs[@]}" -o out -c "$cores" &> weave_log_out.txt || true
-			rm -f "$(basename "$correctedReads").fq.gz"
-		elif [[ "$correctedReads" == *.fasta || "$correctedReads" == *.fa ]]; then
-			seqtk seq -F '#' "$correctedReads" | pigz -c -"$compression_level" -p "$cores" > "$(basename "$correctedReads").fq.gz"
-			weave -a "../../$name.ILRA.fasta" -r "$(basename "$correctedReads").fq.gz" -t "${tap_motifs[@]}" -o out -c "$cores" &> weave_log_out.txt || true
-			rm -f "$(basename "$correctedReads").fq.gz"
+	# Branch C: Reference synteny & structural rearrangements (SyRI + plotsr + NGenomeSyn)
+	_run_step7_synteny() {
+		local b_thr="$1"
+		[ -z "$reference" ] && return 0
+		(
+			echo -e "\nRunning SyRI, plotsr & NGenomeSyn (threads=$b_thr)..."
+			mkdir -p "$dir/7.Stats/plotsr_results"; cd "$dir/7.Stats/plotsr_results" || exit 1
+			ln -sf "$dir/$name.ILRA.fasta" assembly_ILRA.fasta; ln -sf "$reference" ref.fa
+			paste \
+				<(for f in $(grep ">" ref.fa | awk '{print $1}' | sort); do grep ">" assembly_ILRA.fasta | awk '{print $1}' | sort | grep -F "${f:1}" | head -1 | sed 's/^>//'; done) \
+				<(for f in $(grep ">" ref.fa | awk '{print $1}' | sort); do if grep ">" assembly_ILRA.fasta | awk '{print $1}' | grep -q -F "${f:1}"; then echo "${f:1}"; fi; done) \
+				| awk 'NF==2 {print $0}' > contigs_pairs.txt
+			if [ -s contigs_pairs.txt ]; then
+				seqkit replace -p "(.+)" -r '{kv}' -k contigs_pairs.txt -j "$b_thr" -m to_remove --quiet assembly_ILRA.fasta \
+					| awk '!/to_remove/' RS=">" ORS=">" | sed 's,>$,,g' > assembly_ILRA_reduced_comp_ref.fasta
+				awk 'NR==FNR {keep[$2]=1; next} /^>/ {id=substr($1,2); ok=(id in keep)} ok {print}' contigs_pairs.txt <(ILRA.fasta2singleLine.pl ref.fa) > ref_reduced_comp_assembly.fasta
+				samtools faidx ref_reduced_comp_assembly.fasta
+				meryl count k=19 threads="$b_thr" output merylDB assembly_ILRA_reduced_comp_ref.fasta &> meryl_count_log_out.txt
+				meryl print greater-than distinct="$winnowmap_distinct" merylDB > repetitive_k19.txt 2> meryl_print_log_out.txt
+				winnowmap -W repetitive_k19.txt -ax asm5 --eqx -t "$b_thr" ref_reduced_comp_assembly.fasta assembly_ILRA_reduced_comp_ref.fasta 2> winnowmap_log_out.txt \
+					| samtools view -@ "$b_thr" -O "bam,level=$compression_level" -F 260 -F 2048 -o plotsr_fix.bam -
+				\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" syri -c plotsr_fix.bam -r ref_reduced_comp_assembly.fasta -q assembly_ILRA_reduced_comp_ref.fasta -F B --nc "$b_thr" --seed 1 --dir . --prefix plotsr_ &> syri_log_out.txt || true
+				if [ -s plotsr_syri.out ]; then
+					printf '#file\tname\ttags\n%s/ref_reduced_comp_assembly.fasta\treference\tlw:1.5\n%s/assembly_ILRA_reduced_comp_ref.fasta\tassembly\tlw:1.5\n' "$PWD" "$PWD" > genomes.txt
+					plotsr --sr plotsr_syri.out --genomes genomes.txt -o plotsr_assembly_reference_plot.pdf &>> syri_log_out.txt || true
+				fi
+				rm -rf merylDB plotsr_fix.bam
+			fi
+
+			local ngsyn_bin="" _w ng_jobs ng_threads
+			if command -v GetTwoGenomeSyn.pl >/dev/null 2>&1; then
+				_w=$(command -v GetTwoGenomeSyn.pl)
+				if [ -f "$(dirname "$_w")/NGenomeSyn-1.41/bin/GetTwoGenomeSyn.pl" ]; then
+					ngsyn_bin="$(dirname "$_w")/NGenomeSyn-1.41/bin/GetTwoGenomeSyn.pl"
+				else
+					ngsyn_bin="$_w"
+				fi
+			fi
+			if [ -n "$ngsyn_bin" ]; then
+				mkdir -p "$dir/7.Stats/NGenomeSyn"; cd "$dir/7.Stats/NGenomeSyn" || exit 1
+				awk '{ if (substr($0, 1, 1)==">") {sub(/[[:space:]].*/, "", $0); filename=(substr($0,2) "_first.fa")} print $0 >> filename; close(filename) }' "$dir/$name.ILRA.fasta"
+				awk '{ if (substr($0, 1, 1)==">") {sub(/[[:space:]].*/, "", $0); filename=(substr($0,2) "_second.fa")} print $0 >> filename; close(filename) }' "$reference"
+				minimap2 -x asm20 -t "$b_thr" "$reference" "$dir/$name.ILRA.fasta" 2>> GetTwoGenomeSyn.pl_log_out.txt \
+					| awk -v ml="$ngenomesyn_min_len" '$10 >= ml || $11 >= ml {print $1"\t"$6}' | sort -u > .syntenic_pairs.tsv
+				if [ -s .syntenic_pairs.tsv ]; then
+					ng_jobs=$blocks_size
+					[ "$ng_jobs" -gt "$b_thr" ] && ng_jobs=$b_thr
+					[ "$ng_jobs" -lt 1 ] && ng_jobs=1
+					ng_threads=$(( b_thr / ng_jobs ))
+					[ "$ng_threads" -lt 1 ] && ng_threads=1
+					export ngsyn_bin ngenomesyn_min_len ng_threads
+					parallel --colsep '\t' -j "$ng_jobs" '
+						f1="{1}_first.fa"; f2="{2}_second.fa"
+						if [ -f "$f1" ] && [ -f "$f2" ]; then
+							len1=$(assembly-stats "$f1" | grep sum | sed "s/^sum = //;s/, .*//")
+							len2=$(assembly-stats "$f2" | grep sum | sed "s/^sum = //;s/, .*//")
+							perl "$ngsyn_bin" -InGenomeA "$f1" -InGenomeB "$f2" -OutPrefix "${f1%.*}vs${f2%.*}" \
+								-MappingBin minimap2 -MinAlgLen "$ngenomesyn_min_len" -MinLenA "$len1" -MinLenB "$len2" -NumThreads "$ng_threads" &>> GetTwoGenomeSyn.pl_log_out.txt || true
+						fi
+					' :::: .syntenic_pairs.tsv
+				fi
+				rm -f ./*.fa .syntenic_pairs.tsv
+				tar -cf NGenomeSyn_full_out.tar . &>> GetTwoGenomeSyn.pl_log_out.txt || true
+				find . -maxdepth 1 -type f ! -name "*.png" ! -name "*.pdf" ! -name "*.svg" ! -name "*.tar" ! -name "*_log_out.txt" -delete 2>/dev/null || true
+			fi
+		)
+	}
+
+	if [ "${step7_parallel:-yes}" == "yes" ] && [ "$cores" -ge 6 ]; then
+		if [ -n "$reference" ]; then
+			s7_thr_a=$(( cores * 50 / 100 )); [ "$s7_thr_a" -lt 2 ] && s7_thr_a=2
+			s7_thr_b=$(( cores * 30 / 100 )); [ "$s7_thr_b" -lt 2 ] && s7_thr_b=2
+			s7_thr_c=$(( cores - s7_thr_a - s7_thr_b )); [ "$s7_thr_c" -lt 2 ] && s7_thr_c=2
+			echo -e "\nStep 7 parallel DAG (-S7p yes): QUAST+Tapestry=${s7_thr_a}t || BUSCO+BlobTools=${s7_thr_b}t || Synteny=${s7_thr_c}t"
+			_run_step7_quast_tapestry "$s7_thr_a" &
+			_s7_pid_a=$!
+			_run_step7_busco_blobtools "$s7_thr_b" &
+			_s7_pid_b=$!
+			_run_step7_synteny "$s7_thr_c" &
+			_s7_pid_c=$!
+			wait "$_s7_pid_a" "$_s7_pid_b" "$_s7_pid_c" || true
 		else
-			weave -a "../../$name.ILRA.fasta" -r "$correctedReads" -t "${tap_motifs[@]}" -o out -c "$cores" &> weave_log_out.txt || true
+			s7_thr_a=$(( cores * 55 / 100 )); [ "$s7_thr_a" -lt 2 ] && s7_thr_a=2
+			s7_thr_b=$(( cores - s7_thr_a )); [ "$s7_thr_b" -lt 2 ] && s7_thr_b=2
+			echo -e "\nStep 7 parallel DAG (-S7p yes): QUAST+Tapestry=${s7_thr_a}t || BUSCO+BlobTools=${s7_thr_b}t"
+			_run_step7_quast_tapestry "$s7_thr_a" &
+			_s7_pid_a=$!
+			_run_step7_busco_blobtools "$s7_thr_b" &
+			_s7_pid_b=$!
+			wait "$_s7_pid_a" "$_s7_pid_b" || true
 		fi
-		if [ -d out ]; then
-			find out -maxdepth 1 -type f ! -name "*.tsv" ! -name "*.html" -delete 2>/dev/null || true
-		fi
+	else
+		_run_step7_quast_tapestry "$cores"
+		_run_step7_busco_blobtools "$cores"
+		[ -n "$reference" ] && _run_step7_synteny "$cores"
 	fi
 	[ -n "$tmp_quast_lr" ] && rm -f "$tmp_quast_lr"
+	cd "$dir/7.Stats" || exit 1
 
 	time2=$(date +%s)
 	record_step_time "Step 7" "Assembly QC, BUSCO, QUAST & Synteny" "$time1" "$time2" "completed"
@@ -1103,7 +1280,7 @@ if [ "$tidy_tmp_files" == "yes" ]; then
 		samtools view -@ "$cores" -T "$dir/5.Circlator/ForCirc.Ref_2.fasta" -C -o "$dir/5.Circlator/Out.Circ/01.mapreads.bam.cram" "$dir/5.Circlator/Out.Circ/01.mapreads.bam" && \
 			samtools quickcheck "$dir/5.Circlator/Out.Circ/01.mapreads.bam.cram" && rm -f "$dir/5.Circlator/Out.Circ/01.mapreads.bam" || true
 	fi
-	rm -f "$dir/input_assembly.fasta"
+	rm -f "$dir/input_assembly.fasta" "$dir/0.Read_QC"/subsampled_illumina_*.fastq.gz "$dir/0.Read_QC"/subsampled_long_reads.*.gz 2>/dev/null || true
 	# Gzip intermediate FASTAs, FASTQs, VCFs, and plots inside step folders (sparing root <name>.ILRA.fasta, sphinx_report, and symlinks)
 	while IFS= read -r -d '' f_gz; do
 		pigz -f -"$compression_level" -p "$cores" "$f_gz" 2>/dev/null || true

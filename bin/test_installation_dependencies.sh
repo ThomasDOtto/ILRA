@@ -33,13 +33,19 @@ case "${1:-$debug}" in
 		fi ;;
 	step4|step4i)
 		if [ "${perform_correction:-yes}" == "yes" ]; then
-			for _t in bowtie2 samtools java; do
+			for _t in bowtie2 samtools; do
 				command -v "$_t" >/dev/null 2>&1 || { echo >&2 "Error: '$_t' required for Step 4 is not in PATH. Aborting..."; exit 1; }
 			done
 			if [ "${pilon:-no}" == "yes" ]; then
+				command -v java >/dev/null 2>&1 || { echo >&2 "Error: 'java' required for Step 4 (-p yes) is not in PATH. Aborting..."; exit 1; }
 				command -v pilon >/dev/null 2>&1 || { echo >&2 "Error: 'pilon' required for Step 4 (-p yes) is not in PATH. Aborting..."; exit 1; }
 			else
 				command -v icorn2.serial_bowtie2.sh >/dev/null 2>&1 || { echo >&2 "Error: 'icorn2.serial_bowtie2.sh' is not in PATH. Aborting..."; exit 1; }
+				if [ "${POLISHER_CALLER:-gatk}" == "bcftools" ]; then
+					command -v bcftools >/dev/null 2>&1 || { echo >&2 "Error: 'bcftools' required for Step 4 (-Pc bcftools) is not in PATH. Aborting..."; exit 1; }
+				else
+					command -v java >/dev/null 2>&1 || { echo >&2 "Error: 'java' required for Step 4 (-Pc gatk) is not in PATH. Aborting..."; exit 1; }
+				fi
 			fi
 		fi ;;
 	step5)
@@ -47,6 +53,11 @@ case "${1:-$debug}" in
 			for _t in winnowmap meryl circlator samtools; do
 				command -v "$_t" >/dev/null 2>&1 || { echo >&2 "Error: '$_t' required for Step 5 Circlator is not in PATH. Aborting..."; exit 1; }
 			done
+			if [ "${step5_bait_organelles:-yes}" == "yes" ]; then
+				for _t in minimap2 seqtk; do
+					command -v "$_t" >/dev/null 2>&1 || { echo >&2 "Error: '$_t' required for Step 5 (-S5b yes) is not in PATH. Aborting..."; exit 1; }
+				done
+			fi
 		fi ;;
 	step6)
 		if [[ "${mode:-light}" == "taxon" || "${mode:-light}" == "both" ]]; then

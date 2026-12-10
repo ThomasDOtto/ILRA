@@ -122,9 +122,16 @@ if [ "$correction_illumina_reads" == "yes" ]; then
 		dry_tool pilon
 	else
 		dry_tool icorn2.serial_bowtie2.sh findknownsnps
+		[ "$polisher_caller" == "bcftools" ] && dry_tool bcftools
 	fi
 fi
-[ -n "$corrected_reads" ] && dry_tool meryl winnowmap circlator
+if [ -n "$corrected_reads" ]; then
+	dry_tool meryl winnowmap circlator
+	[ "$step5_bait_organelles" == "yes" ] && dry_tool minimap2 seqtk
+fi
+if [ "${max_depth_illumina:-0}" -gt 0 ] || [ "${max_depth_long:-0}" -gt 0 ]; then
+	dry_tool seqtk
+fi
 if [[ "$mode" == "taxon" || "$mode" == "both" ]]; then
 	if command -v k2 >/dev/null 2>&1; then
 		dry_ok "k2 ($(command -v k2))"
@@ -145,15 +152,15 @@ fi
 echo -e "\nExecution Plan Summary:"
 echo "  project name:     $name -> $dir/$name.ILRA.fasta"
 echo "  steps range:      $debug_step -> ${end_step}"
-echo "  step 0 read QC:   $qc_reads (read-QC-only; Illumina=${illumina_reads:-none}, long_reads=${corrected_reads:-none})"
+echo "  step 0 read QC:   $qc_reads (read-QC-only; Illumina=${illumina_reads:-none}, long_reads=${corrected_reads:-none}, max_depth_illumina=${max_depth_illumina}x, max_depth_long=${max_depth_long}x)"
 echo "  step 1 filter:    contigs >= $filter_contig_size bp"
 echo "  step 2 overlaps:  BLAST+ megablast (W=$megablast_word_size, e=$megablast_evalue, dust=$megablast_dust, batch=$blast_batch_size, len>=$overlap_length, id>=$overlap_identity%, contained>=$overlap_fraction%)"
 echo "                    Step 2b aligner=$step2b_aligner (R=$range_insert_size) + streaming findoverlaps (Cd=$contained_end_deviation, Od=$overlap_end_deviation, Mc=$merging_coverage_threshold+$merging_coverage_deviation, two_sided=$merging_two_sided, filter_uncov=$filter_using_illumina@$notcovered_ratio_threshold)"
 echo "  step 3 ABACAS2:   $( [ "$doAbacas2" -eq 1 ] && echo "enabled ($abacas_comparison, len>=$abacas_min_length, id>=$abacas_min_identity%, check_overlap=$abacas_check_overlap, max_end=$abacas_max_contig_end, gap=$abacas_gap_size)" || echo "skipped (no reference)" )"
-echo "  step 4 polishing: $( [ "$correction_illumina_reads" == "yes" ] && echo "$( [ "$pilon" == "yes" ] && echo "Pilon (--fix $pilon_fix)" || echo "iCORN2 (frag=$icorn2_fragment_size, minQual=$icorn2_min_qual, maxContig=$icorn2_max_contig_size)" ), $iterations_polishing iteration(s), Bowtie2 -X $bowtie2_maxins" || echo "skipped (-C no)" )"
-echo "  step 5 circlator: $( [ -n "$corrected_reads" ] && echo "regex '$seq_circularize' (Winnowmap k=$winnowmap_kmer -> BAM, Circlator min_id=$circlator_min_id, min_len=$circlator_min_len)" || echo "skipped (no -c)" )"
+echo "  step 4 polishing: $( [ "$correction_illumina_reads" == "yes" ] && echo "$( [ "$pilon" == "yes" ] && echo "Pilon (--fix $pilon_fix)" || echo "iCORN2 (caller=$polisher_caller, parts=$parts_icorn2_split, zero_var_skip=$icorn2_zero_var_skip, early_stop=$icorn2_early_stop, frag=$icorn2_fragment_size, minQual=$icorn2_min_qual)" ), $iterations_polishing iteration(s), Bowtie2 -X $bowtie2_maxins" || echo "skipped (-C no)" )"
+echo "  step 5 circlator: $( [ -n "$corrected_reads" ] && echo "regex '$seq_circularize' (bait=$step5_bait_organelles, Winnowmap k=$winnowmap_kmer -> BAM, Circlator min_id=$circlator_min_id, min_len=$circlator_min_len)" || echo "skipped (no -c)" )"
 echo "  step 6 decontam:  mode=$mode$( [[ "$mode" == "taxon" || "$mode" == "both" ]] && echo " (Kraken2 k2 daemon=$kraken2_use_daemon, db=$kraken2_databases, conf=$kraken2_confidence, keep_unclassified=$kraken2_keep_unclassified)" )"
-echo "  step 7 final QC:  $quality_assessment (BUSCO db=${busco_db:-auto}, predictor=$busco_predictor, telomere_window=${telomere_window}bp, excel=$convert_tables_excel, MultiQC + QC PDF + IGV + Sphinx final_report.html)"
+echo "  step 7 final QC:  $quality_assessment (reuse_bams=$step7_reuse_bams, parallel=$step7_parallel, BUSCO db=${busco_db:-auto}, predictor=$busco_predictor, telomere_window=${telomere_window}bp, excel=$convert_tables_excel, MultiQC + QC PDF + IGV + Sphinx final_report.html)"
 echo "  storage & tidy:   tidy_tmp_files=$tidy_tmp_files, tidy_report_files=$tidy_report_files, compression_level=$compression_level (no uncompressed .sam)"
 echo "  AI insights:      $( [ -n "$LLM_ENDPOINT" ] && echo "enabled (model=${LLM_MODEL:-default}, tasks=$ai_insights, ai_qc_pdf=$ai_qc_pdf; endpoint & key redacted)" || echo "disabled (no llm_endpoint)" )"
 echo "  resources:        $threads threads, block_size=$block_size, java_memory=$java_memory, low_memory=$low_memory, low_space=$low_space"

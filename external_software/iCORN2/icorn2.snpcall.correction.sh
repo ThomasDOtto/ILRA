@@ -88,15 +88,27 @@ for j7 in "${ICORN2_JAVA7:-}" "$ICORN2_HOME/jdk1.7.0_80/bin/java" "/opt/jdk7/bin
 done
 [ -z "$JAVA7_BIN" ] && JAVA7_BIN="java"
 
+polisher_caller=${POLISHER_CALLER:-gatk}
+
 if (( genome_size <= maxsize )); then
-	echo -e "\n\nCorrecting $genome with iCORN2...\n\n"
+	echo -e "\n\nCorrecting $genome with iCORN2 (caller=$polisher_caller)...\n\n"
 	mkdir -p "$genome.out"
-	echo -e "\nCalling the SNP caller... $genome\n"
-	"$JAVA7_BIN" -XX:-UseParallelGC -XX:ParallelGCThreads="$cores" -Djava.io.tmpdir="$TMPDIR" -jar "$ICORN2_HOME/GenomeAnalysisTK.jar" -T RealignerTargetCreator -I "$aln" -o "$genome.out/gatk_variants.realign.${genome%.*}.intervals" -R "$genome" -nt "$cores" &> "$genome.out/gatk.1.${genome%.*}.log_out.txt"
-	"$JAVA7_BIN" -XX:-UseParallelGC -XX:ParallelGCThreads="$cores" -Djava.io.tmpdir="$TMPDIR" -jar "$ICORN2_HOME/GenomeAnalysisTK.jar" -T IndelRealigner -I "$aln" -o "$output_folder/$genome.out/gatk.realigned.${genome%.*}.bam" -targetIntervals "$genome.out/gatk_variants.realign.${genome%.*}.intervals" -R "$genome" &> "$genome.out/gatk.2.${genome%.*}.log_out.txt"
-	"$JAVA7_BIN" -XX:-UseParallelGC -XX:ParallelGCThreads="$cores" -Djava.io.tmpdir="$TMPDIR" -jar "$ICORN2_HOME/GenomeAnalysisTK.jar" -T UnifiedGenotyper -I "$output_folder/$genome.out/gatk.realigned.${genome%.*}.bam" -pnrm POOL -o "$genome.out/gatk_variants.variants.${genome%.*}.vcf" -ploidy 1 -glm POOLBOTH -R "$genome" -nt "$cores" &> "$genome.out/gatk.3.${genome%.*}.log_out.txt"
-	rm -f "$output_folder/$genome.out/gatk.realigned.${genome%.*}.bam" "$output_folder/$genome.out/gatk.realigned.${genome%.*}.bai" "$aln" "${aln%.*}.bai"
-	echo -e "\nSNP caller DONE... $genome\n"
+	if [ "$polisher_caller" == "bcftools" ]; then
+		echo -e "\nCalling C/htslib haploid variant caller (bcftools --ploidy 1)... $genome\n"
+		bcftools mpileup --threads "$cores" -d 250 -q 20 -Q 20 -Ou -f "$genome" "$aln" 2> "$genome.out/bcftools.1.${genome%.*}.log_out.txt" \
+			| bcftools call --threads "$cores" --ploidy 1 -mv -Ou 2> "$genome.out/bcftools.2.${genome%.*}.log_out.txt" \
+			| bcftools norm --threads "$cores" -f "$genome" -m -any -Ov 2> "$genome.out/bcftools.3.${genome%.*}.log_out.txt" \
+			> "$genome.out/gatk_variants.variants.${genome%.*}.vcf"
+		rm -f "$aln" "${aln%.*}.bai"
+		echo -e "\nbcftools haploid caller DONE... $genome\n"
+	else
+		echo -e "\nCalling the SNP caller (GATK)... $genome\n"
+		"$JAVA7_BIN" -XX:-UseParallelGC -XX:ParallelGCThreads="$cores" -Djava.io.tmpdir="$TMPDIR" -jar "$ICORN2_HOME/GenomeAnalysisTK.jar" -T RealignerTargetCreator -I "$aln" -o "$genome.out/gatk_variants.realign.${genome%.*}.intervals" -R "$genome" -nt "$cores" &> "$genome.out/gatk.1.${genome%.*}.log_out.txt"
+		"$JAVA7_BIN" -XX:-UseParallelGC -XX:ParallelGCThreads="$cores" -Djava.io.tmpdir="$TMPDIR" -jar "$ICORN2_HOME/GenomeAnalysisTK.jar" -T IndelRealigner -I "$aln" -o "$output_folder/$genome.out/gatk.realigned.${genome%.*}.bam" -targetIntervals "$genome.out/gatk_variants.realign.${genome%.*}.intervals" -R "$genome" &> "$genome.out/gatk.2.${genome%.*}.log_out.txt"
+		"$JAVA7_BIN" -XX:-UseParallelGC -XX:ParallelGCThreads="$cores" -Djava.io.tmpdir="$TMPDIR" -jar "$ICORN2_HOME/GenomeAnalysisTK.jar" -T UnifiedGenotyper -I "$output_folder/$genome.out/gatk.realigned.${genome%.*}.bam" -pnrm POOL -o "$genome.out/gatk_variants.variants.${genome%.*}.vcf" -ploidy 1 -glm POOLBOTH -R "$genome" -nt "$cores" &> "$genome.out/gatk.3.${genome%.*}.log_out.txt"
+		rm -f "$output_folder/$genome.out/gatk.realigned.${genome%.*}.bam" "$output_folder/$genome.out/gatk.realigned.${genome%.*}.bai" "$aln" "${aln%.*}.bai"
+		echo -e "\nSNP caller DONE... $genome\n"
+	fi
 
 	echo -e "\nCalling icorn2.correct.sh... $genome\n"
 	"$ICORN2_HOME/icorn2.correct.sh" "$genome" "$genome.out" "$readRoot" "$fragmentSize" "$outname" "${ICORN2_MIN_QUAL:-60}" &> "../out.ICORN2.CORRECT.${genome%.*}.$iternum.o"
