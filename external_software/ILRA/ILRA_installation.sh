@@ -86,7 +86,7 @@ for ap in glob.glob(os.path.join(prefix, "lib", "python*", "site-packages", "tap
     with open(ap, "r", encoding="utf-8") as fh:
         txt = fh.read()
     if "Column('id', Integer)," in txt:
-        txt = txt.replace("Column('id', Integer),", "Column('id', Integer, primary_key=True),")
+        txt = txt.replace("Column('id', Integer),", "Column('id', Integer, index=True),")
         txt = txt.replace("Column('query', String),", "Column('query', String, index=True),")
         txt = txt.replace("Column('contig', String, ForeignKey('contigs.name')),", "Column('contig', String, ForeignKey('contigs.name'), index=True),")
         with open(ap, "w", encoding="utf-8") as fh:

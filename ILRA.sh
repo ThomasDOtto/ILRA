@@ -564,16 +564,21 @@ if [[ "$debug" == "all" || "$debug" == "step5" ]]; then
 			[ "$seq_technology" == "ont" ] && wm_preset="map-ont"
 			rm -f ForCirc.reads.fasta ForCirc.Ref.fasta List.circular_sequences.fofn .circ_seen_ids.tmp Mapped.corrected.04.bam
 
+			\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" meryl count k="$winnowmap_kmer" threads="$cores" output merylDB "$step4_fa" &> meryl_count_log_out.txt
+			meryl print greater-than distinct="$winnowmap_distinct" merylDB > "repetitive_k${winnowmap_kmer}.txt" 2> meryl_print_log_out.txt
+
 			if [ "${step5_bait_organelles:-yes}" == "yes" ]; then
 				grep "^>" "$step4_fa" | sed 's/^>//; s/[[:space:]].*//' | grep -E "$seqs_circl" > .organelle_target_ids.txt
 				samtools faidx "$step4_fa" $(cat .organelle_target_ids.txt) > ForCirc.BaitRef.fasta
-				\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" minimap2 -x "$wm_preset" -t "$cores" --secondary=no ForCirc.BaitRef.fasta "$correctedReads" 2>> mapping_corrected_reads_log_out.txt \
+				\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" winnowmap -W "repetitive_k${winnowmap_kmer}.txt" -x "$wm_preset" -t "$cores" --secondary=no ForCirc.BaitRef.fasta "$correctedReads" 2>> mapping_corrected_reads_log_out.txt \
 					| cut -f1 | sort -u > .baited_read_ids.txt
 				if [ -s .baited_read_ids.txt ]; then
 					echo -e "Step 5 organelle baiting (-S5b yes): baited $(wc -l < .baited_read_ids.txt) candidate long read(s); mapping competitively against full assembly..."
-					seqtk subseq "$correctedReads" .baited_read_ids.txt > .baited_long_reads.fq
-					\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" meryl count k="$winnowmap_kmer" threads="$cores" output merylDB "$step4_fa" &> meryl_count_log_out.txt
-					meryl print greater-than distinct="$winnowmap_distinct" merylDB > "repetitive_k${winnowmap_kmer}.txt" 2> meryl_print_log_out.txt
+					if [[ "$correctedReads" == *.gz ]]; then
+						pigz -p "$cores" -dc "$correctedReads" | seqtk subseq - .baited_read_ids.txt > .baited_long_reads.fq
+					else
+						seqtk subseq "$correctedReads" .baited_read_ids.txt > .baited_long_reads.fq
+					fi
 					winnowmap -W "repetitive_k${winnowmap_kmer}.txt" -ax "$wm_preset" -t "$cores" "$step4_fa" .baited_long_reads.fq 2>> mapping_corrected_reads_log_out.txt \
 						| samtools view -@ "$cores" -O "bam,level=$compression_level" -F 260 -F 2048 -o Mapped.corrected.04.bam -
 				else
@@ -581,8 +586,6 @@ if [[ "$debug" == "all" || "$debug" == "step5" ]]; then
 				fi
 				rm -f .baited_long_reads.fq .baited_read_ids.txt .organelle_target_ids.txt ForCirc.BaitRef.fasta ForCirc.BaitRef.fasta.fai 2>/dev/null || true
 			else
-				\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" meryl count k="$winnowmap_kmer" threads="$cores" output merylDB "$step4_fa" &> meryl_count_log_out.txt
-				meryl print greater-than distinct="$winnowmap_distinct" merylDB > "repetitive_k${winnowmap_kmer}.txt" 2> meryl_print_log_out.txt
 				winnowmap -W "repetitive_k${winnowmap_kmer}.txt" -ax "$wm_preset" -t "$cores" "$step4_fa" "$correctedReads" 2>> mapping_corrected_reads_log_out.txt \
 					| samtools view -@ "$cores" -O "bam,level=$compression_level" -F 260 -F 2048 -o Mapped.corrected.04.bam -
 			fi
@@ -1180,8 +1183,8 @@ plot.snail(blobdir=".", output="blobdir_results.snail.svg")
 
 	if [ "${step7_parallel:-yes}" == "yes" ] && [ "$cores" -ge 6 ]; then
 		if [ -n "$reference" ]; then
-			s7_thr_a=$(( cores * 50 / 100 )); [ "$s7_thr_a" -lt 2 ] && s7_thr_a=2
-			s7_thr_b=$(( cores * 30 / 100 )); [ "$s7_thr_b" -lt 2 ] && s7_thr_b=2
+			s7_thr_a=$(( cores * 40 / 100 )); [ "$s7_thr_a" -lt 2 ] && s7_thr_a=2
+			s7_thr_b=$(( cores * 45 / 100 )); [ "$s7_thr_b" -lt 2 ] && s7_thr_b=2
 			s7_thr_c=$(( cores - s7_thr_a - s7_thr_b )); [ "$s7_thr_c" -lt 2 ] && s7_thr_c=2
 			echo -e "\nStep 7 parallel DAG (-S7p yes): QUAST+Tapestry=${s7_thr_a}t || BUSCO+BlobTools=${s7_thr_b}t || Synteny=${s7_thr_c}t"
 			_run_step7_quast_tapestry "$s7_thr_a" &
@@ -1192,7 +1195,7 @@ plot.snail(blobdir=".", output="blobdir_results.snail.svg")
 			_s7_pid_c=$!
 			wait "$_s7_pid_a" "$_s7_pid_b" "$_s7_pid_c" || true
 		else
-			s7_thr_a=$(( cores * 55 / 100 )); [ "$s7_thr_a" -lt 2 ] && s7_thr_a=2
+			s7_thr_a=$(( cores * 50 / 100 )); [ "$s7_thr_a" -lt 2 ] && s7_thr_a=2
 			s7_thr_b=$(( cores - s7_thr_a )); [ "$s7_thr_b" -lt 2 ] && s7_thr_b=2
 			echo -e "\nStep 7 parallel DAG (-S7p yes): QUAST+Tapestry=${s7_thr_a}t || BUSCO+BlobTools=${s7_thr_b}t"
 			_run_step7_quast_tapestry "$s7_thr_a" &

@@ -54,7 +54,7 @@ case "${1:-$debug}" in
 				command -v "$_t" >/dev/null 2>&1 || { echo >&2 "Error: '$_t' required for Step 5 Circlator is not in PATH. Aborting..."; exit 1; }
 			done
 			if [ "${step5_bait_organelles:-yes}" == "yes" ]; then
-				for _t in minimap2 seqtk; do
+				for _t in seqtk pigz; do
 					command -v "$_t" >/dev/null 2>&1 || { echo >&2 "Error: '$_t' required for Step 5 (-S5b yes) is not in PATH. Aborting..."; exit 1; }
 				done
 			fi

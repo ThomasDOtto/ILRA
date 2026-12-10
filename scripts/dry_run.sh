@@ -127,7 +127,7 @@ if [ "$correction_illumina_reads" == "yes" ]; then
 fi
 if [ -n "$corrected_reads" ]; then
 	dry_tool meryl winnowmap circlator
-	[ "$step5_bait_organelles" == "yes" ] && dry_tool minimap2 seqtk
+	[ "$step5_bait_organelles" == "yes" ] && dry_tool seqtk
 fi
 if [ "${max_depth_illumina:-0}" -gt 0 ] || [ "${max_depth_long:-0}" -gt 0 ]; then
 	dry_tool seqtk
