@@ -64,10 +64,12 @@ abacas_gap_size: 100                   # Number of 'N' bases inserted between ad
 
 # === Step 4: Iterative Short-Read Polishing (iCORN2 or Pilon) ===
 pilon: "no"                            # Polisher engine: 'no' = iCORN2 (GATK/bcftools + native-.fastq.gz SNP-o-matic, default), 'yes' = Pilon
-polisher_caller: "gatk"                # iCORN2 variant caller: 'gatk' (GATK UnifiedGenotyper, default) or 'bcftools' (fast C/htslib haploid caller)
+polisher_caller: "gatk"                # iCORN2 variant caller: 'gatk' (bundled iCORN2 GenomeAnalysisTK.jar v2.0-35, default) or 'bcftools' (C/htslib haploid caller)
+step4_aligner: "bowtie2"               # Step 4 short-read aligner: 'bowtie2' (default, exact iCORN2 sensitivity) or 'bwa-mem3' (fast SIMD)
 iterations_polishing: 3                # Number of iterative mapping + variant correction rounds in Step 4 (default 3)
 parts_icorn2_split: "auto"             # Split assembly into multi-contig parts for iCORN2 ('auto' = 0 for <=20 contigs, >=16 for >20 contigs; or integer >=0)
 icorn2_zero_var_skip: "yes"            # Skip SNP-o-matic whole-FASTQ scans on contig chunks with 0 candidate variants ('yes' or 'no', default 'yes')
+icorn2_skip_converged: "yes"           # Skip GATK + SNP-o-matic in rounds 2..N on chunks with 0 accepted edits in round i-1 ('yes' [default] or 'no')
 icorn2_early_stop: -1                  # Stop remaining iCORN2 rounds early once total accepted SNPs+indels <= threshold (-1 = disabled [default], 0 = stop on 0)
 icorn2_fragment_size: 500              # Expected Illumina fragment size (bp) passed to SNP-o-matic in iCORN2 (default 500)
 icorn2_min_qual: 60                    # Minimum Phred variant quality score accepted by iCORN2 (default 60)
@@ -79,6 +81,7 @@ pilon_fix: "all"                       # Pilon --fix categories when pilon='yes'
 # === Step 5: Organelle / Plasmid Circularization (Meryl + Winnowmap + Circlator) ===
 seq_circularize: "MT|M76611|API"       # Extended regex matching contig names to circularize (e.g. mitochondrion/apicoplast)
 step5_bait_organelles: "yes"           # Fast 2-stage competitive organelle read baiting before whole-assembly Winnowmap ('yes' [default] or 'no')
+step5_max_depth: 250                   # Max organelle read depth (X) passed to Circlator, retaining longest reads (250 default; 0 = uncapped)
 winnowmap_kmer: 15                     # Meryl k-mer size used to weight repetitive k-mers for Winnowmap in Step 5 (default 15)
 winnowmap_distinct: "0.9998"           # Meryl repetitive k-mer distinctness quantile cutoff in Step 5 & Step 7 (default '0.9998')
 circlator_data_type: "auto"            # Circlator --data_type ('auto' derives pacbio-corrected/nanopore-corrected from long_reads_technology)
@@ -106,6 +109,7 @@ convert_tables_excel: "yes"            # Export summary TSV tables as .xlsx alon
 tidy_tmp_files: "yes"                  # Convert retained BAMs to CRAM, gzip intermediate FASTAs, and relink archived files in report ('yes' or 'no')
 tidy_report_files: "yes"               # Deduplicate sphinx_report/html via hard-links (prune_sphinx_html.py) ('yes' or 'no')
 step7_reuse_bams: "yes"                # Pre-align reads once via bwa-mem3 + minimap2 and pass --bam/--ref-bam to QUAST ('yes' [default] or 'no')
+step7_max_depth: 50                    # Evaluation-only read depth cap (X) for Step 7 QUAST alignments (50 default, matching Tapestry; 0 = uncapped)
 step7_parallel: "yes"                  # Run independent Step 7 QC branches (QUAST+Tapestry || BUSCO+BlobTools || Synteny) concurrently ('yes' [default] or 'no')
 compression_level: 6                   # Compression level (1=fastest to 9=smallest) for BAMs, fastq-dl downloads, and pigz ('6' default)
 

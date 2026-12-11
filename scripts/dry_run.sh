@@ -129,7 +129,7 @@ if [ -n "$corrected_reads" ]; then
 	dry_tool meryl winnowmap circlator
 	[ "$step5_bait_organelles" == "yes" ] && dry_tool seqtk
 fi
-if [ "${max_depth_illumina:-0}" -gt 0 ] || [ "${max_depth_long:-0}" -gt 0 ]; then
+if [ "${max_depth_illumina:-0}" -gt 0 ] || [ "${max_depth_long:-0}" -gt 0 ] || [ "${step7_max_depth:-50}" -gt 0 ]; then
 	dry_tool seqtk
 fi
 if [[ "$mode" == "taxon" || "$mode" == "both" ]]; then
@@ -157,10 +157,10 @@ echo "  step 1 filter:    contigs >= $filter_contig_size bp"
 echo "  step 2 overlaps:  BLAST+ megablast (W=$megablast_word_size, e=$megablast_evalue, dust=$megablast_dust, batch=$blast_batch_size, len>=$overlap_length, id>=$overlap_identity%, contained>=$overlap_fraction%)"
 echo "                    Step 2b aligner=$step2b_aligner (R=$range_insert_size) + streaming findoverlaps (Cd=$contained_end_deviation, Od=$overlap_end_deviation, Mc=$merging_coverage_threshold+$merging_coverage_deviation, two_sided=$merging_two_sided, filter_uncov=$filter_using_illumina@$notcovered_ratio_threshold)"
 echo "  step 3 ABACAS2:   $( [ "$doAbacas2" -eq 1 ] && echo "enabled ($abacas_comparison, len>=$abacas_min_length, id>=$abacas_min_identity%, check_overlap=$abacas_check_overlap, max_end=$abacas_max_contig_end, gap=$abacas_gap_size)" || echo "skipped (no reference)" )"
-echo "  step 4 polishing: $( [ "$correction_illumina_reads" == "yes" ] && echo "$( [ "$pilon" == "yes" ] && echo "Pilon (--fix $pilon_fix)" || echo "iCORN2 (caller=$polisher_caller, parts=$parts_icorn2_split, zero_var_skip=$icorn2_zero_var_skip, early_stop=$icorn2_early_stop, frag=$icorn2_fragment_size, minQual=$icorn2_min_qual)" ), $iterations_polishing iteration(s), Bowtie2 -X $bowtie2_maxins" || echo "skipped (-C no)" )"
-echo "  step 5 circlator: $( [ -n "$corrected_reads" ] && echo "regex '$seq_circularize' (bait=$step5_bait_organelles, Winnowmap k=$winnowmap_kmer -> BAM, Circlator min_id=$circlator_min_id, min_len=$circlator_min_len)" || echo "skipped (no -c)" )"
+echo "  step 4 polishing: $( [ "$correction_illumina_reads" == "yes" ] && echo "$( [ "$pilon" == "yes" ] && echo "Pilon (--fix $pilon_fix)" || echo "iCORN2 (caller=$polisher_caller, aligner=$step4_aligner, parts=$parts_icorn2_split, zero_var_skip=$icorn2_zero_var_skip, skip_converged=$icorn2_skip_converged, early_stop=$icorn2_early_stop, frag=$icorn2_fragment_size, minQual=$icorn2_min_qual)" ), $iterations_polishing iteration(s), maxins=$bowtie2_maxins" || echo "skipped (-C no)" )"
+echo "  step 5 circlator: $( [ -n "$corrected_reads" ] && echo "regex '$seq_circularize' (bait=$step5_bait_organelles, max_depth=${step5_max_depth}x, Winnowmap k=$winnowmap_kmer -> BAM, Circlator min_id=$circlator_min_id, min_len=$circlator_min_len)" || echo "skipped (no -c)" )"
 echo "  step 6 decontam:  mode=$mode$( [[ "$mode" == "taxon" || "$mode" == "both" ]] && echo " (Kraken2 k2 daemon=$kraken2_use_daemon, db=$kraken2_databases, conf=$kraken2_confidence, keep_unclassified=$kraken2_keep_unclassified)" )"
-echo "  step 7 final QC:  $quality_assessment (reuse_bams=$step7_reuse_bams, parallel=$step7_parallel, BUSCO db=${busco_db:-auto}, predictor=$busco_predictor, telomere_window=${telomere_window}bp, excel=$convert_tables_excel, MultiQC + QC PDF + IGV + Sphinx final_report.html)"
+echo "  step 7 final QC:  $quality_assessment (reuse_bams=$step7_reuse_bams, max_depth=${step7_max_depth}x, parallel=$step7_parallel, BUSCO db=${busco_db:-auto}, predictor=$busco_predictor, telomere_window=${telomere_window}bp, excel=$convert_tables_excel, MultiQC + QC PDF + IGV + Sphinx final_report.html)"
 echo "  storage & tidy:   tidy_tmp_files=$tidy_tmp_files, tidy_report_files=$tidy_report_files, compression_level=$compression_level (no uncompressed .sam)"
 echo "  AI insights:      $( [ -n "$LLM_ENDPOINT" ] && echo "enabled (model=${LLM_MODEL:-default}, tasks=$ai_insights, ai_qc_pdf=$ai_qc_pdf; endpoint & key redacted)" || echo "disabled (no llm_endpoint)" )"
 echo "  resources:        $threads threads, block_size=$block_size, java_memory=$java_memory, low_memory=$low_memory, low_space=$low_space"

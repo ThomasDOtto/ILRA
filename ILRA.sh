@@ -457,7 +457,7 @@ if [[ "$debug" == "all" || "$debug" == "step4" || "$debug" == "step4i" ]]; then
 		mkdir -p "$dir/4.iCORN2"; cd "$dir/4.iCORN2" || exit 1
 		[ "$debug" != "step4i" ] && rm -rf ./*
 		if [ "$perform_correction" == "yes" ] && [ -f "${illuminaReads}_1.fastq.gz" ]; then
-			echo "iCORN2 parameters: caller=$polisher_caller, parts=$parts_icorn2_split, zero_var_skip=$icorn2_zero_var_skip, early_stop=$icorn2_early_stop, fragment_size=$icorn2_fragment_size, min_qual=$icorn2_min_qual, max_contig=$icorn2_max_contig_size, iterations=$number_iterations_icorn, bowtie2_maxins=$bowtie2_maxins"
+			echo "iCORN2 parameters: caller=$polisher_caller, aligner=$step4_aligner, parts=$parts_icorn2_split, zero_var_skip=$icorn2_zero_var_skip, skip_converged=$icorn2_skip_converged, early_stop=$icorn2_early_stop, fragment_size=$icorn2_fragment_size, min_qual=$icorn2_min_qual, max_contig=$icorn2_max_contig_size, iterations=$number_iterations_icorn, bowtie2_maxins=$bowtie2_maxins"
 			\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" icorn2.serial_bowtie2.sh \
 				"$illuminaReads" "$icorn2_fragment_size" "$dir/3.ABACAS2/03b.assembly.fa" \
 				1 "$number_iterations_icorn" "$blocks_size" "$cores" "$java_memory" \
@@ -609,6 +609,45 @@ if [[ "$debug" == "all" || "$debug" == "step5" ]]; then
 			[ -f ForCirc.Ref.fasta ] && awk 'BEGIN {RS = ">"; FS = "\n"; ORS = ""} {if ($2) print ">"$0}' ForCirc.Ref.fasta > ForCirc.Ref_2.fasta
 
 			if [ -s ForCirc.Ref_2.fasta ] && [ -s ForCirc.reads_2.fasta ]; then
+				if [ "${step5_max_depth:-250}" -gt 0 ]; then
+					python3 - ForCirc.Ref_2.fasta ForCirc.reads_2.fasta "$step5_max_depth" <<'PY_S5_CAP'
+import sys
+ref_fa, reads_fa, max_cov = sys.argv[1], sys.argv[2], int(sys.argv[3])
+ref_bp = sum(len(ln.strip()) for ln in open(ref_fa) if not ln.startswith(">"))
+if ref_bp > 0 and max_cov > 0:
+    target_bp = max_cov * ref_bp
+    recs, hdr, seq = [], None, []
+    with open(reads_fa) as fh:
+        for ln in fh:
+            ln = ln.strip()
+            if not ln:
+                continue
+            if ln.startswith(">"):
+                if hdr is not None and seq:
+                    s = "".join(seq)
+                    recs.append((len(s), hdr, s))
+                hdr, seq = ln, []
+            else:
+                seq.append(ln)
+        if hdr is not None and seq:
+            s = "".join(seq)
+            recs.append((len(s), hdr, s))
+    tot_bp = sum(r[0] for r in recs)
+    if tot_bp > target_bp * 11 // 10:
+        recs.sort(key=lambda r: (-r[0], r[1]))
+        acc = 0
+        kept = []
+        for l, h, s in recs:
+            kept.append((h, s))
+            acc += l
+            if acc >= target_bp:
+                break
+        with open(reads_fa, "w") as out:
+            for h, s in kept:
+                out.write(f"{h}\n{s}\n")
+        print(f"Step 5 organelle depth cap (-S5d {max_cov}x): retained {len(kept)}/{len(recs)} longest organelle reads ({acc}/{tot_bp} bp, ~{acc // ref_bp}x of {ref_bp} bp).")
+PY_S5_CAP
+				fi
 				circ_dt_args=()
 				if [ "$circlator_data_type" != "auto" ]; then
 					circ_dt_args=(--data_type "$circlator_data_type")
@@ -983,7 +1022,7 @@ if [[ "$debug" == "all" || "$debug" == "step7" || "$quality_step" == "yes" ]]; t
 					\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" "$CURRENT_DIR_SCRIPTS/prepare_quast_bams.sh" \
 						"$assembly" "$dir/$name.ILRA.fasta" "$reference" \
 						"${illuminaReads:-}" "${lr_fq_for_qc:-}" "$seq_technology" \
-						"$b_thr" "$compression_level" "$q_work" "$step2b_aligner" &> "$dir/7.Stats/prepare_quast_bams_log_out.txt" || true
+						"$b_thr" "$compression_level" "$q_work" "$step2b_aligner" "$step7_max_depth" &> "$dir/7.Stats/prepare_quast_bams_log_out.txt" || true
 					if [ -s "$q_work/pre_quast.bam" ] && [ -s "$q_work/post_quast.bam" ] && [ -s "$q_work/ref_quast.bam" ]; then
 						quast_cmd+=(--bam "$q_work/pre_quast.bam,$q_work/post_quast.bam" --ref-bam "$q_work/ref_quast.bam")
 						used_prealigned_bams=1

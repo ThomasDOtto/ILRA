@@ -118,7 +118,34 @@ for ((i=start; i<=end; i++)); do
 		continue
 	fi
 	time1=$(date +%s)
-	echo -e "\nCalling the mapper (Bowtie2 maxins=$bt2_maxins)...\n"
+
+	# Whole-assembly convergence fast-path (-Icf yes): if round i-1 accepted 0 edits across all contigs,
+	# ICORN2.$refRoot.$i is byte-identical to ICORN2.$refRoot.$((i-1)), so deterministic remapping cannot change any base.
+	if [ "$i" -gt "$start" ] && [ "${ICORN2_SKIP_CONVERGED:-yes}" == "yes" ] \
+		&& [ -s "ICORN2.$refRoot.$((i-1))" ] && [ -s "ICORN2.$refRoot.$i" ] \
+		&& cmp -s "ICORN2.$refRoot.$((i-1))" "ICORN2.$refRoot.$i"; then
+		mkdir -p "ICORN2_$i"
+		cp -f "ICORN2.$refRoot.$i" "ICORN2.$refRoot.$((i+1))"
+		mapfile -t _all_ctgs < <(grep "^>" "ICORN2.$refRoot.$i" | sed 's/^>//; s/[[:space:]].*//' | sort)
+		{
+			for _cat in SNP INS DEL HETERO Rej.SNP Rej.INS Rej.DEL; do
+				echo "$_cat"
+				for _c in "${_all_ctgs[@]}"; do printf '%s\t0\n' "$_c"; done
+			done
+		} > "ICORN2_$i/iter.$i.General.stats"
+		printf '0 reads scanned; 0 perfect (0.00%%)\n0 reads scanned; 0 perfect (0.00%%)\n' > "out.ICORN2.CORRECT.converged.$i.o"
+		echo "Current corrections:"; perl "$ICORN2_HOME/icorn2.collectResults.pl" .
+		time2=$(date +%s)
+		echo -e "\nIteration $i DONE (whole-assembly converged in round $((i-1)); skipped redundant remapping & variant calling)"
+		echo -e "Elapsed time (secs): $((time2-time1))"; echo -e "Elapsed time (hours): 0"
+		if [[ "${ICORN2_EARLY_STOP:--1}" =~ ^[0-9]+$ ]] && [ "$i" -lt "$end" ]; then
+			cp -f "ICORN2.$refRoot.$((i+1))" "ICORN2.$refRoot.$((end+1))"
+			break
+		fi
+		continue
+	fi
+
+	echo -e "\nCalling the mapper (aligner=${STEP4_ALIGNER:-bowtie2}, maxins=$bt2_maxins)...\n"
 	echo -e "\n\n\n#### ITERATION ++++ $i" &>> icorn2.mapper_log_out.txt
 	"$ICORN2_HOME/icorn2.mapper.sh" "ICORN2.$refRoot.$i" 13 3 "$readRoot" "ICORN2_$i" "$bt2_maxins" "$cores" &>> icorn2.mapper_log_out.txt
 	return_markdup=$?
@@ -186,42 +213,92 @@ for ((i=start; i<=end; i++)); do
 	fi
 
 	arr=($(ls -1S ./*splitter-part*.fa 2>/dev/null | sed 's,^\./,,'))
+
+	# Per-chunk converged carry-forward (-Icf yes): skip GATK + SNP-o-matic on chunks whose contigs all had 0 accepted edits in round i-1
+	if [ "$i" -gt "$start" ] && [ "${ICORN2_SKIP_CONVERGED:-yes}" == "yes" ] && [ -s "../ICORN2_$((i-1))/iter.$((i-1)).General.stats" ]; then
+		awk '
+			/^(SNP|INS|DEL|HETERO|Rej\.SNP|Rej\.INS|Rej\.DEL)$/ {cat=$1; next}
+			NF>=2 {
+				seen[$1]=1
+				if (cat=="SNP" || cat=="INS" || cat=="DEL") edits[$1] += $2
+			}
+			END {
+				for (c in seen) if (edits[c]+0 == 0) print c
+			}
+		' "../ICORN2_$((i-1))/iter.$((i-1)).General.stats" | sort -u > .converged_prev_contigs.txt
+
+		if [ -s .converged_prev_contigs.txt ]; then
+			active_arr=()
+			skipped_chunks=0
+			for part_file in "${arr[@]}"; do
+				pf_size=$(stat -c%s "$part_file")
+				all_conv=$(awk 'NR==FNR {ok[$1]=1; next} /^>/ {id=substr($1,2); total++; if (!(id in ok)) bad=1} END {print (total>0 && !bad) ? 1 : 0}' .converged_prev_contigs.txt "$part_file")
+				if (( pf_size <= maxsize )) && [ "$all_conv" -eq 1 ]; then
+					cp -f "$part_file" "${part_file}.$((i+1))"
+					mapfile -t _p_ctgs < <(grep "^>" "$part_file" | sed 's/^>//; s/[[:space:]].*//' | sort)
+					{
+						for _cat in SNP INS DEL HETERO Rej.SNP Rej.INS Rej.DEL; do
+							echo "$_cat"
+							for _c in "${_p_ctgs[@]}"; do printf '%s\t0\n' "$_c"; done
+						done
+					} > "${part_file}.$((i+1)).General.stats"
+					printf '0 reads scanned; 0 perfect (0.00%%)\n0 reads scanned; 0 perfect (0.00%%)\n' > "../out.ICORN2.CORRECT.${part_file%.*}.$i.o"
+					skipped_chunks=$((skipped_chunks + 1))
+				else
+					active_arr+=("$part_file")
+				fi
+			done
+			if [ "$skipped_chunks" -gt 0 ]; then
+				echo -e "Converged-chunk carry-forward (-Icf yes): skipped $skipped_chunks / ${#arr[@]} unchanged chunk(s) in iteration $i."
+				arr=("${active_arr[@]}")
+			fi
+		fi
+		rm -f .converged_prev_contigs.txt
+	fi
+
 	length_arr=${#arr[@]}; export length_arr
 
 	# Native .fastq.gz reading via zlib-patched findknownsnps (0 GB temporary FASTQ decompression!)
 	echo -e "Using native .fastq.gz streaming in SNP-o-matic (no disk FASTQ decompression required)."
 
-	parallel --verbose --joblog processing_split_parts_faidx_log_out_2.txt -j "$cores" samtools faidx {} ::: "${arr[@]}" &> processing_split_parts_faidx_log_out.txt
-	awk -F"\t" 'NR==1; NR > 1{OFS="\t"; $3=strftime("%Y-%m-%d %H:%M:%S", $3); print $0}' processing_split_parts_faidx_log_out_2.txt > tmp && mv tmp processing_split_parts_faidx_log_out_2.txt
+	if [ "$length_arr" -gt 0 ]; then
+		parallel --verbose --joblog processing_split_parts_faidx_log_out_2.txt -j "$cores" samtools faidx {} ::: "${arr[@]}" &> processing_split_parts_faidx_log_out.txt
+		awk -F"\t" 'NR==1; NR > 1{OFS="\t"; $3=strftime("%Y-%m-%d %H:%M:%S", $3); print $0}' processing_split_parts_faidx_log_out_2.txt > tmp && mv tmp processing_split_parts_faidx_log_out_2.txt
 
-	if [ "${POLISHER_CALLER:-gatk}" != "bcftools" ] || [ -s larger_contigs3.txt ]; then
-		parallel --verbose --joblog processing_split_parts_createseqdictionary_log_out_2.txt -j "$cores" run_picard_dict {} ::: $(printf '%s\n' "${arr[@]}" | sed 's,\.fa$,,g') &> processing_split_parts_createseqdictionary_log_out.txt
-		awk -F"\t" 'NR==1; NR > 1{OFS="\t"; $3=strftime("%Y-%m-%d %H:%M:%S", $3); print $0}' processing_split_parts_createseqdictionary_log_out_2.txt > tmp && mv tmp processing_split_parts_createseqdictionary_log_out_2.txt
-	fi
-
-	if [ "$low_mem_mode" == "no" ]; then
-		echo -e "Cores per split sequence: $cores_split (parallel blocks: $parallel_block_size)"
-		parallel --verbose --joblog processing_split_parts_correction_icorn2_log_out_2.txt -j "$parallel_block_size" \
-			"$ICORN2_HOME/icorn2.snpcall.correction.sh" {} "$cores_split" "$readRoot" "$fragmentSize" "{}.$((i+1))" "$i" "&>" "{}.snpcall.correction.log" ::: "${arr[@]}" &> processing_split_parts_correction_icorn2_log_out.txt
-		awk -F"\t" 'NR==1; NR > 1{OFS="\t"; $3=strftime("%Y-%m-%d %H:%M:%S", $3); print $0}' processing_split_parts_correction_icorn2_log_out_2.txt > tmp && mv tmp processing_split_parts_correction_icorn2_log_out_2.txt
-
-		if [ "$(awk 'NR>1 && $9 == 9 {c++} END{print c+0}' processing_split_parts_correction_icorn2_log_out_2.txt)" -gt 0 ]; then
-			echo -e "\nRerunning OOM-killed split sequences with more resources:"
-			arr=($(awk 'NR>1 && $9 == 9 {print $11}' processing_split_parts_correction_icorn2_log_out_2.txt))
-			length_arr=${#arr[@]}; export length_arr
-			cores_split=$(( cores / (length_arr > 0 ? length_arr : 1) ))
-			[ "$cores_split" -lt 1 ] && cores_split=1
-			parallel --verbose --joblog processing_split_parts_correction_icorn2_log_out_2_2.txt -j "$parallel_block_size" \
-				"$ICORN2_HOME/icorn2.snpcall.correction.sh" {} "$cores_split" "$readRoot" "$fragmentSize" "{}.$((i+1))" "$i" "&>" "{}.snpcall.correction.log" ::: "${arr[@]}" &> processing_split_parts_correction_icorn2_log_out2.txt
-			awk -F"\t" 'NR==1; NR > 1{OFS="\t"; $3=strftime("%Y-%m-%d %H:%M:%S", $3); print $0}' processing_split_parts_correction_icorn2_log_out_2_2.txt > tmp && mv tmp processing_split_parts_correction_icorn2_log_out_2_2.txt
+		if [ "${POLISHER_CALLER:-gatk}" != "bcftools" ] || [ -s larger_contigs3.txt ]; then
+			parallel --verbose --joblog processing_split_parts_createseqdictionary_log_out_2.txt -j "$cores" run_picard_dict {} ::: $(printf '%s\n' "${arr[@]}" | sed 's,\.fa$,,g') &> processing_split_parts_createseqdictionary_log_out.txt
+			awk -F"\t" 'NR==1; NR > 1{OFS="\t"; $3=strftime("%Y-%m-%d %H:%M:%S", $3); print $0}' processing_split_parts_createseqdictionary_log_out_2.txt > tmp && mv tmp processing_split_parts_createseqdictionary_log_out_2.txt
 		fi
-	else
-		seq_cores=$(( cores > 1 ? cores / 2 : 1 ))
-		echo -e "Low memory mode: sequential processing with $seq_cores cores"
-		length_arr=1; export length_arr
-		for part in "${arr[@]}"; do
-			"$ICORN2_HOME/icorn2.snpcall.correction.sh" "$part" "$seq_cores" "$readRoot" "$fragmentSize" "$part.$((i+1))" "$i" &> "$part.snpcall.correction.log"
-		done
+
+		if [ "$low_mem_mode" == "no" ]; then
+			eff_blocks=$parallel_block_size
+			[ "$eff_blocks" -gt "$length_arr" ] && eff_blocks=$length_arr
+			[ "$eff_blocks" -lt 1 ] && eff_blocks=1
+			eff_cores_split=$(( cores / eff_blocks ))
+			[ "$eff_cores_split" -lt 1 ] && eff_cores_split=1
+			echo -e "Cores per active split sequence: $eff_cores_split (parallel blocks: $eff_blocks, active chunks: $length_arr)"
+			parallel --verbose --joblog processing_split_parts_correction_icorn2_log_out_2.txt -j "$eff_blocks" \
+				"$ICORN2_HOME/icorn2.snpcall.correction.sh" {} "$eff_cores_split" "$readRoot" "$fragmentSize" "{}.$((i+1))" "$i" "&>" "{}.snpcall.correction.log" ::: "${arr[@]}" &> processing_split_parts_correction_icorn2_log_out.txt
+			awk -F"\t" 'NR==1; NR > 1{OFS="\t"; $3=strftime("%Y-%m-%d %H:%M:%S", $3); print $0}' processing_split_parts_correction_icorn2_log_out_2.txt > tmp && mv tmp processing_split_parts_correction_icorn2_log_out_2.txt
+
+			if [ "$(awk 'NR>1 && $9 == 9 {c++} END{print c+0}' processing_split_parts_correction_icorn2_log_out_2.txt)" -gt 0 ]; then
+				echo -e "\nRerunning OOM-killed split sequences with more resources:"
+				arr=($(awk 'NR>1 && $9 == 9 {print $11}' processing_split_parts_correction_icorn2_log_out_2.txt))
+				length_arr=${#arr[@]}; export length_arr
+				cores_split=$(( cores / (length_arr > 0 ? length_arr : 1) ))
+				[ "$cores_split" -lt 1 ] && cores_split=1
+				parallel --verbose --joblog processing_split_parts_correction_icorn2_log_out_2_2.txt -j "$eff_blocks" \
+					"$ICORN2_HOME/icorn2.snpcall.correction.sh" {} "$cores_split" "$readRoot" "$fragmentSize" "{}.$((i+1))" "$i" "&>" "{}.snpcall.correction.log" ::: "${arr[@]}" &> processing_split_parts_correction_icorn2_log_out2.txt
+				awk -F"\t" 'NR==1; NR > 1{OFS="\t"; $3=strftime("%Y-%m-%d %H:%M:%S", $3); print $0}' processing_split_parts_correction_icorn2_log_out_2_2.txt > tmp && mv tmp processing_split_parts_correction_icorn2_log_out_2_2.txt
+			fi
+		else
+			seq_cores=$(( cores > 1 ? cores / 2 : 1 ))
+			echo -e "Low memory mode: sequential processing with $seq_cores cores"
+			length_arr=1; export length_arr
+			for part in "${arr[@]}"; do
+				"$ICORN2_HOME/icorn2.snpcall.correction.sh" "$part" "$seq_cores" "$readRoot" "$fragmentSize" "$part.$((i+1))" "$i" &> "$part.snpcall.correction.log"
+			done
+		fi
 	fi
 	cd ../ || exit 1
 

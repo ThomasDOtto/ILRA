@@ -85,7 +85,6 @@ dependencies:
   - canu>=2.2
   - spades>=3.15.5,<4.0
   - prodigal>=2.6.3
-  - gatk4>=4.4.0.0
   - picard>=2.27.5
   - pilon>=1.24
   - kraken2>=2.17.1
@@ -193,16 +192,65 @@ for rp in glob.glob("/opt/conda/lib/python*/site-packages/quast_libs/reads_analy
     new_chk = "    if correct_chr_names and (not required_files or all(isfile(fpath) for fpath in required_files) or (is_non_empty_file(bam_fpath) and sam_fpath not in required_files)):"
     if old_chk in txt:
         txt = txt.replace(old_chk, new_chk, 1)
+    import re
+    fast_cov_fn = """def proceed_cov_file(raw_cov_fpath, cov_fpath, correct_chr_names):
+    rem_cnt = defaultdict(int)
+    rem_sum = defaultdict(int)
+    used_chromosomes = dict()
+    chr_index = 0
+    cf = COVERAGE_FACTOR
+    with open(raw_cov_fpath, 'r') as in_coverage:
+        with open(cov_fpath, 'w') as out_coverage:
+            for line in in_coverage:
+                fs = line.split()
+                name = fs[0]
+                depth = int(float(fs[-1]))
+                cid = used_chromosomes.get(name)
+                if cid is None:
+                    chr_index += 1
+                    cid = str(chr_index)
+                    used_chromosomes[name] = cid
+                    correct_name = correct_chr_names[name] if correct_chr_names else name
+                    out_coverage.write('#' + correct_name + ' ' + cid + '\\n')
+                span = (int(fs[2]) - int(fs[1])) if len(fs) > 3 else 1
+                if span <= 0:
+                    continue
+                rc = rem_cnt[name]
+                if rc:
+                    need = cf - rc
+                    if span < need:
+                        rem_cnt[name] = rc + span
+                        rem_sum[name] += span * depth
+                        continue
+                    out_coverage.write(cid + ' ' + str((rem_sum[name] + need * depth) // cf) + '\\n')
+                    span -= need
+                    rem_cnt[name] = 0
+                    rem_sum[name] = 0
+                n_full = span // cf
+                if n_full:
+                    out_coverage.write((cid + ' ' + str(depth) + '\\n') * n_full)
+                leftover = span - n_full * cf
+                if leftover:
+                    rem_cnt[name] = leftover
+                    rem_sum[name] = leftover * depth
+            if not qconfig.debug:
+                os.remove(raw_cov_fpath)"""
+    if "rem_cnt = defaultdict(int)" not in txt:
+        txt, n_sub = re.subn(
+            r"def proceed_cov_file\(raw_cov_fpath, cov_fpath, correct_chr_names\):.*?(?=\n\ndef get_max_min_is)",
+            fast_cov_fn,
+            txt,
+            count=1,
+            flags=re.S,
+        )
+        assert n_sub == 1, "Failed to patch proceed_cov_file in reads_analyzer.py"
     with open(rp, "w", encoding="utf-8") as fh:
         fh.write(txt)
 PY_PATCHES
 
-    GATK_JAR=$(find /opt/conda/share -name "gatk-package-*-local.jar" 2>/dev/null | head -1)
-    [ -n "$GATK_JAR" ] && ln -sf "$GATK_JAR" /opt/conda/share/gatk-local.jar
-
     # --------------------------------------------------------------------------
     # 3. Minimal Legacy JRE 7 for iCORN2's 2012 GenomeAnalysisTK.jar
-    #    (All modern Java tools—GATK4, Picard, Pilon, Artemis/ACT, FastQC—share /opt/conda's OpenJDK 17)
+    #    (All modern Java tools—Picard, Pilon, Artemis/ACT, FastQC—share /opt/conda's OpenJDK 17)
     # --------------------------------------------------------------------------
     mkdir -p "$TMPDIR/jdk7_unpack" /opt/jdk7
     curl -fsSL --retry 5 https://repo.huaweicloud.com/java/jdk/7u80-b15/jdk-7u80-linux-x64.tar.gz -o "$TMPDIR/jdk7.tar.gz"
@@ -307,7 +355,6 @@ PY_PATCHES
     export PYTHONNOUSERSITE=1
     export R_LIBS_USER="-"
     export R_LIBS=""
-    export GATK_LOCAL_JAR="/opt/conda/share/gatk-local.jar"
     Rscript -e 'library(ggplot2); library(scales); library(reshape2); library(writexl); library(data.table)'
     python3 -c 'import yaml, pypdf, multiqc, sphinx, igv_reports, polars, blobtools; from blobtk import plot'
     blastn -version >/dev/null
@@ -322,7 +369,6 @@ PY_PATCHES
     spades.py --version >/dev/null
     canu -version >/dev/null
     gnuplot --version >/dev/null
-    gatk --list >/dev/null
     /opt/jdk7/bin/java -version >/dev/null 2>&1
     findknownsnps 2>&1 | head -n 1 >/dev/null || true
     /ILRA/ILRA.sh -h >/dev/null
@@ -334,7 +380,6 @@ PY_PATCHES
     export R_LIBS_USER="-"
     export R_LIBS=""
     export ICORN2_JAVA7="/opt/jdk7/bin/java"
-    export GATK_LOCAL_JAR="/opt/conda/share/gatk-local.jar"
     export PERL5LIB="/ILRA/external_software/ABACAS2:/ILRA/external_software/iCORN2"
     export PATH="/ILRA:/ILRA/bin:/ILRA/scripts:/ILRA/external_software:/ILRA/external_software/ABACAS2:/ILRA/external_software/iCORN2:/opt/conda/bin:/usr/local/bin:/usr/bin:/bin"
 

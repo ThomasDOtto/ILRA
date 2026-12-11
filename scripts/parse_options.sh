@@ -93,9 +93,13 @@ Usage: ILRA.sh [-options config.yaml] [options]
   -p   | -pilon <yes|no>                Use Pilon instead of iCORN2 ('no' default -> uses iCORN2)
   -Pc  | -polisher_caller <gatk|bcftools>
                                         iCORN2 haploid variant caller: 'gatk' (default) or 'bcftools' (fast C/htslib --ploidy 1)
+  -S4a | -step4_aligner <bowtie2|bwa-mem3>
+                                        Step 4 short-read aligner: 'bowtie2' (default, exact iCORN2 sensitivity) or 'bwa-mem3' (fast SIMD)
   -i   | -iterations_polishing <int>    Number of polishing iterations (default: 3)
   -P   | -parts_icorn2_split <auto|int> Split contigs into N parts for iCORN2 ('auto' default: 0 if <=20 contigs, >=16 if >20)
   -Izs | -icorn2_zero_var_skip <yes|no> Skip redundant SNP-o-matic FASTQ scans on chunks with 0 passing variants ('yes' default)
+  -Icf | -icorn2_skip_converged <yes|no>
+                                        Skip GATK + SNP-o-matic in rounds 2..N on chunks with 0 accepted edits in round i-1 ('yes' default)
   -Ies | -icorn2_early_stop <int>       Stop iterating early once accepted edits <= threshold (-1 default = disabled)
   -Ifs | -icorn2_fragment_size <bp>     Expected Illumina fragment size for SNP-o-matic (default: 500)
   -Imq | -icorn2_min_qual <int>         Minimum GATK/bcftools variant quality for iCORN2 (default: 60)
@@ -107,7 +111,8 @@ Usage: ILRA.sh [-options config.yaml] [options]
   #### Step 5 — Organelle Circularization:
   -s   | -seq_circularize <regex>       Contig name regex to circularize (default: 'MT|M76611|API')
   -S5b | -step5_bait_organelles <yes|no>
-                                        Pre-bait organelle candidate long reads with minimap2 before competitive Winnowmap ('yes' default)
+                                        Pre-bait organelle candidate long reads via Winnowmap -W -x before competitive Winnowmap ('yes' default)
+  -S5d | -step5_max_depth <int>         Max organelle read coverage (x) passed to Circlator, keeping longest reads (250 default; 0 = uncapped)
   -Wmk | -winnowmap_kmer <int>          Meryl k-mer size in Step 5 (default: 15)
   -Wmd | -winnowmap_distinct <float>    Meryl repetitive k-mer distinct cutoff (default: 0.9998)
   -Cdt | -circlator_data_type <str>     Circlator --data_type ('auto' default)
@@ -144,6 +149,7 @@ Usage: ILRA.sh [-options config.yaml] [options]
                                         Convert retained BAMs to CRAM, pigz intermediate FASTAs, and relink report ('yes' default)
   -Tr  | -tidy_report_files <yes|no>    Hard-link deduplicate sphinx_report/html ('yes' default)
   -S7b | -step7_reuse_bams <yes|no>     Pre-align shared bwa-mem3 + minimap2 BAMs for QUAST (--bam/--ref-bam) with zero .sam ('yes' default)
+  -S7d | -step7_max_depth <int>         Evaluation-only read depth cap (x) for Step 7 QUAST alignments (50 default, like Tapestry; 0 = uncapped)
   -S7p | -step7_parallel <yes|no>       Run independent Step 7 QC branches (QUAST+Tapestry || BUSCO+BlobTools || Synteny) concurrently ('yes' default)
   -cG  | -compression_level <1..9>      Compression level (1=fastest .. 9=smallest) for BAMs and gzipped FASTQ/FASTA ('6' default)
 
@@ -216,9 +222,11 @@ EOF
 		-Ags | -abacas_gap_size) abacas_gap_size=${arguments[index]} ;;
 		-p | -pilon) pilon=${arguments[index]} ;;
 		-Pc | -polisher_caller) polisher_caller=${arguments[index]} ;;
+		-S4a | -step4_aligner) step4_aligner=${arguments[index]} ;;
 		-i | -iterations_polishing) iterations_polishing=${arguments[index]} ;;
 		-P | -parts_icorn2_split) parts_icorn2_split=${arguments[index]} ;;
 		-Izs | -icorn2_zero_var_skip) icorn2_zero_var_skip=${arguments[index]} ;;
+		-Icf | -icorn2_skip_converged) icorn2_skip_converged=${arguments[index]} ;;
 		-Ies | -icorn2_early_stop) icorn2_early_stop=${arguments[index]} ;;
 		-Ifs | -icorn2_fragment_size) icorn2_fragment_size=${arguments[index]} ;;
 		-Imq | -icorn2_min_qual) icorn2_min_qual=${arguments[index]} ;;
@@ -228,6 +236,7 @@ EOF
 		-Pfx | -pilon_fix) pilon_fix=${arguments[index]} ;;
 		-s | -seq_circularize) seq_circularize=${arguments[index]} ;;
 		-S5b | -step5_bait_organelles) step5_bait_organelles=${arguments[index]} ;;
+		-S5d | -step5_max_depth) step5_max_depth=${arguments[index]} ;;
 		-Wmk | -winnowmap_kmer) winnowmap_kmer=${arguments[index]} ;;
 		-Wmd | -winnowmap_distinct) winnowmap_distinct=${arguments[index]} ;;
 		-Cdt | -circlator_data_type) circlator_data_type=${arguments[index]} ;;
@@ -254,6 +263,7 @@ EOF
 		-Ti | -tidy | -tidy_tmp_files) tidy_tmp_files=${arguments[index]} ;;
 		-Tr | -tidy_report_files) tidy_report_files=${arguments[index]} ;;
 		-S7b | -step7_reuse_bams) step7_reuse_bams=${arguments[index]} ;;
+		-S7d | -step7_max_depth) step7_max_depth=${arguments[index]} ;;
 		-S7p | -step7_parallel) step7_parallel=${arguments[index]} ;;
 		-cG | -compression_level) compression_level=${arguments[index]} ;;
 		-t | -threads) threads=${arguments[index]} ;;
@@ -391,9 +401,11 @@ fi
 
 : "${pilon:=no}"
 : "${polisher_caller:=gatk}"
+: "${step4_aligner:=bowtie2}"
 : "${iterations_polishing:=3}"
 : "${parts_icorn2_split:=auto}"
 : "${icorn2_zero_var_skip:=yes}"
+: "${icorn2_skip_converged:=yes}"
 : "${icorn2_early_stop:=-1}"
 : "${icorn2_fragment_size:=500}"
 : "${icorn2_min_qual:=60}"
@@ -404,6 +416,7 @@ fi
 
 : "${seq_circularize:=MT|M76611|API}"
 : "${step5_bait_organelles:=yes}"
+: "${step5_max_depth:=250}"
 : "${winnowmap_kmer:=15}"
 : "${winnowmap_distinct:=0.9998}"
 : "${circlator_data_type:=auto}"
@@ -430,6 +443,7 @@ fi
 : "${tidy_tmp_files:=yes}"
 : "${tidy_report_files:=yes}"
 : "${step7_reuse_bams:=yes}"
+: "${step7_max_depth:=50}"
 : "${step7_parallel:=yes}"
 
 : "${llm_endpoint:=}"
@@ -468,7 +482,7 @@ _reject_shell_meta() {
 }
 
 for _yn_key in dry_run non_interactive correction_illumina_reads qc_reads megablast_dust \
-	filter_using_illumina merging_two_sided pilon icorn2_zero_var_skip step5_bait_organelles \
+	filter_using_illumina merging_two_sided pilon icorn2_zero_var_skip icorn2_skip_converged step5_bait_organelles \
 	kraken2_use_daemon kraken2_keep_daemon kraken2_fast_mode kraken2_keep_unclassified \
 	quality_assessment structural_variants convert_tables_excel tidy_tmp_files tidy_report_files \
 	step7_reuse_bams step7_parallel low_memory low_space ai_qc_pdf; do
@@ -480,8 +494,8 @@ for _int_key in filter_contig_size megablast_word_size blast_batch_size overlap_
 	abacas2_split abacas2_blast abacas_check_overlap abacas_max_contig_end abacas_min_length \
 	abacas_min_identity abacas_word_size abacas_split_contigs abacas_gap_size \
 	iterations_polishing icorn2_fragment_size icorn2_min_qual \
-	icorn2_max_contig_size bowtie2_maxins winnowmap_kmer circlator_min_id circlator_min_len \
-	telomere_window ngenomesyn_min_len threads block_size max_depth_illumina max_depth_long \
+	icorn2_max_contig_size bowtie2_maxins step5_max_depth winnowmap_kmer circlator_min_id circlator_min_len \
+	telomere_window ngenomesyn_min_len step7_max_depth threads block_size max_depth_illumina max_depth_long \
 	blast_block_size blast_block_size_large; do
 	_require_uint "$_int_key"
 done
@@ -495,6 +509,10 @@ fi
 case "$polisher_caller" in
 	gatk|bcftools) : ;;
 	*) echo "Error: 'polisher_caller' (-Pc) must be 'gatk' or 'bcftools' (got '$polisher_caller')."; exit 1 ;;
+esac
+case "$step4_aligner" in
+	bowtie2|bwa-mem3|bwa-mem2|bwa) : ;;
+	*) echo "Error: 'step4_aligner' (-S4a) must be 'bowtie2', 'bwa-mem3', 'bwa-mem2', or 'bwa' (got '$step4_aligner')."; exit 1 ;;
 esac
 
 case "$compression_level" in
@@ -729,7 +747,9 @@ java_xms_mb=$(( java_mem_mb / 4 ))
 [ "$java_xms_mb" -gt "$java_mem_mb" ] && java_xms_mb=$java_mem_mb
 export _JAVA_OPTIONS="-Xms${java_xms_mb}m -Xmx${java_memory}"
 export POLISHER_CALLER="$polisher_caller"
+export STEP4_ALIGNER="$step4_aligner"
 export ICORN2_ZERO_VAR_SKIP="$icorn2_zero_var_skip"
+export ICORN2_SKIP_CONVERGED="$icorn2_skip_converged"
 export ICORN2_EARLY_STOP="$icorn2_early_stop"
 export ICORN2_MIN_QUAL="$icorn2_min_qual"
 export ICORN2_MAX_CONTIG_SIZE="$icorn2_max_contig_size"
@@ -740,4 +760,4 @@ export BOWTIE2_EXTRA_ARGS="$bowtie2_extra_args"
 export PILON_FIX="$pilon_fix"
 export illumina_reads_is_acc corrected_reads_is_acc raw_long_reads_is_acc
 export name telomere_seq_1 telomere_seq_2 debug quality_step compression_level step2b_aligner blast_batch_size
-export polisher_caller parts_icorn2_split icorn2_zero_var_skip icorn2_early_stop step5_bait_organelles step7_reuse_bams step7_parallel max_depth_illumina max_depth_long
+export polisher_caller step4_aligner parts_icorn2_split icorn2_zero_var_skip icorn2_skip_converged icorn2_early_stop step5_bait_organelles step5_max_depth step7_reuse_bams step7_max_depth step7_parallel max_depth_illumina max_depth_long
