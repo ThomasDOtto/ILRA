@@ -98,8 +98,8 @@ Usage: ILRA.sh [-options config.yaml] [options]
   -i   | -iterations_polishing <int>    Number of polishing iterations (default: 3)
   -P   | -parts_icorn2_split <auto|int> Split contigs into N parts for iCORN2 ('auto' default: 0 if <=20 contigs, >=16 if >20)
   -Izs | -icorn2_zero_var_skip <yes|no> Skip redundant SNP-o-matic FASTQ scans on chunks with 0 passing variants ('yes' default)
-  -Icf | -icorn2_skip_converged <yes|no>
-                                        Skip GATK + SNP-o-matic in rounds 2..N on chunks with 0 accepted edits in round i-1 ('yes' default)
+  -Icf | -icorn2_skip_converged <whole|yes|no>
+                                        Skip converged rounds/chunks in rounds 2..N ('whole' default = lossless whole-assembly skip; 'yes' = per-chunk)
   -Ies | -icorn2_early_stop <int>       Stop iterating early once accepted edits <= threshold (-1 default = disabled)
   -Ifs | -icorn2_fragment_size <bp>     Expected Illumina fragment size for SNP-o-matic (default: 500)
   -Imq | -icorn2_min_qual <int>         Minimum GATK/bcftools variant quality for iCORN2 (default: 60)
@@ -405,7 +405,7 @@ fi
 : "${iterations_polishing:=3}"
 : "${parts_icorn2_split:=auto}"
 : "${icorn2_zero_var_skip:=yes}"
-: "${icorn2_skip_converged:=yes}"
+: "${icorn2_skip_converged:=whole}"
 : "${icorn2_early_stop:=-1}"
 : "${icorn2_fragment_size:=500}"
 : "${icorn2_min_qual:=60}"
@@ -482,12 +482,17 @@ _reject_shell_meta() {
 }
 
 for _yn_key in dry_run non_interactive correction_illumina_reads qc_reads megablast_dust \
-	filter_using_illumina merging_two_sided pilon icorn2_zero_var_skip icorn2_skip_converged step5_bait_organelles \
+	filter_using_illumina merging_two_sided pilon icorn2_zero_var_skip step5_bait_organelles \
 	kraken2_use_daemon kraken2_keep_daemon kraken2_fast_mode kraken2_keep_unclassified \
 	quality_assessment structural_variants convert_tables_excel tidy_tmp_files tidy_report_files \
 	step7_reuse_bams step7_parallel low_memory low_space ai_qc_pdf; do
 	_require_yn "$_yn_key"
 done
+
+case "$icorn2_skip_converged" in
+	whole|yes|chunk|no) : ;;
+	*) echo "Error: 'icorn2_skip_converged' (-Icf) must be 'whole', 'yes', 'chunk', or 'no' (got '$icorn2_skip_converged')."; exit 1 ;;
+esac
 
 for _int_key in filter_contig_size megablast_word_size blast_batch_size overlap_length \
 	contained_end_deviation overlap_end_deviation range_insert_size smalt_kmer smalt_step \

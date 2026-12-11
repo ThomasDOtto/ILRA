@@ -119,9 +119,9 @@ for ((i=start; i<=end; i++)); do
 	fi
 	time1=$(date +%s)
 
-	# Whole-assembly convergence fast-path (-Icf yes): if round i-1 accepted 0 edits across all contigs,
+	# Whole-assembly convergence fast-path (-Icf whole|yes): if round i-1 accepted 0 edits across all contigs,
 	# ICORN2.$refRoot.$i is byte-identical to ICORN2.$refRoot.$((i-1)), so deterministic remapping cannot change any base.
-	if [ "$i" -gt "$start" ] && [ "${ICORN2_SKIP_CONVERGED:-yes}" == "yes" ] \
+	if [ "$i" -gt "$start" ] && [[ "${ICORN2_SKIP_CONVERGED:-whole}" == "whole" || "${ICORN2_SKIP_CONVERGED:-whole}" == "yes" || "${ICORN2_SKIP_CONVERGED:-whole}" == "chunk" ]] \
 		&& [ -s "ICORN2.$refRoot.$((i-1))" ] && [ -s "ICORN2.$refRoot.$i" ] \
 		&& cmp -s "ICORN2.$refRoot.$((i-1))" "ICORN2.$refRoot.$i"; then
 		mkdir -p "ICORN2_$i"
@@ -214,8 +214,8 @@ for ((i=start; i<=end; i++)); do
 
 	arr=($(ls -1S ./*splitter-part*.fa 2>/dev/null | sed 's,^\./,,'))
 
-	# Per-chunk converged carry-forward (-Icf yes): skip GATK + SNP-o-matic on chunks whose contigs all had 0 accepted edits in round i-1
-	if [ "$i" -gt "$start" ] && [ "${ICORN2_SKIP_CONVERGED:-yes}" == "yes" ] && [ -s "../ICORN2_$((i-1))/iter.$((i-1)).General.stats" ]; then
+	# Per-chunk converged carry-forward (-Icf yes|chunk): skip GATK + SNP-o-matic on chunks whose contigs all had 0 accepted edits in round i-1
+	if [ "$i" -gt "$start" ] && [[ "${ICORN2_SKIP_CONVERGED:-whole}" == "yes" || "${ICORN2_SKIP_CONVERGED:-whole}" == "chunk" ]] && [ -s "../ICORN2_$((i-1))/iter.$((i-1)).General.stats" ]; then
 		awk '
 			/^(SNP|INS|DEL|HETERO|Rej\.SNP|Rej\.INS|Rej\.DEL)$/ {cat=$1; next}
 			NF>=2 {

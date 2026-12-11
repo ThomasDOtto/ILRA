@@ -110,13 +110,14 @@ for rp in glob.glob(os.path.join(prefix, "lib", "python*", "site-packages", "qua
     new_chk = "    if correct_chr_names and (not required_files or all(isfile(fpath) for fpath in required_files) or (is_non_empty_file(bam_fpath) and sam_fpath not in required_files)):"
     if old_chk in txt:
         txt = txt.replace(old_chk, new_chk, 1)
-    import re
+    import py_compile, re
     fast_cov_fn = """def proceed_cov_file(raw_cov_fpath, cov_fpath, correct_chr_names):
     rem_cnt = defaultdict(int)
     rem_sum = defaultdict(int)
     used_chromosomes = dict()
     chr_index = 0
     cf = COVERAGE_FACTOR
+    nl = chr(10)
     with open(raw_cov_fpath, 'r') as in_coverage:
         with open(cov_fpath, 'w') as out_coverage:
             for line in in_coverage:
@@ -129,7 +130,7 @@ for rp in glob.glob(os.path.join(prefix, "lib", "python*", "site-packages", "qua
                     cid = str(chr_index)
                     used_chromosomes[name] = cid
                     correct_name = correct_chr_names[name] if correct_chr_names else name
-                    out_coverage.write('#' + correct_name + ' ' + cid + '\\n')
+                    out_coverage.write('#' + correct_name + ' ' + cid + nl)
                 span = (int(fs[2]) - int(fs[1])) if len(fs) > 3 else 1
                 if span <= 0:
                     continue
@@ -140,13 +141,13 @@ for rp in glob.glob(os.path.join(prefix, "lib", "python*", "site-packages", "qua
                         rem_cnt[name] = rc + span
                         rem_sum[name] += span * depth
                         continue
-                    out_coverage.write(cid + ' ' + str((rem_sum[name] + need * depth) // cf) + '\\n')
+                    out_coverage.write(cid + ' ' + str((rem_sum[name] + need * depth) // cf) + nl)
                     span -= need
                     rem_cnt[name] = 0
                     rem_sum[name] = 0
                 n_full = span // cf
                 if n_full:
-                    out_coverage.write((cid + ' ' + str(depth) + '\\n') * n_full)
+                    out_coverage.write((cid + ' ' + str(depth) + nl) * n_full)
                 leftover = span - n_full * cf
                 if leftover:
                     rem_cnt[name] = leftover
@@ -156,7 +157,7 @@ for rp in glob.glob(os.path.join(prefix, "lib", "python*", "site-packages", "qua
     if "rem_cnt = defaultdict(int)" not in txt:
         txt, n_sub = re.subn(
             r"def proceed_cov_file\(raw_cov_fpath, cov_fpath, correct_chr_names\):.*?(?=\n\ndef get_max_min_is)",
-            fast_cov_fn,
+            lambda _m: fast_cov_fn,
             txt,
             count=1,
             flags=re.S,
@@ -164,6 +165,9 @@ for rp in glob.glob(os.path.join(prefix, "lib", "python*", "site-packages", "qua
         assert n_sub == 1, "Failed to patch proceed_cov_file in reads_analyzer.py"
     with open(rp, "w", encoding="utf-8") as fh:
         fh.write(txt)
+    py_compile.compile(rp, doraise=True)
+for ap in glob.glob(os.path.join(prefix, "lib", "python*", "site-packages", "tapestry", "alignments.py")):
+    py_compile.compile(ap, doraise=True)
 PY_PATCHES
 
 echo "3. Building patched 64-bit zlib SNP-o-matic (findknownsnps)..."
