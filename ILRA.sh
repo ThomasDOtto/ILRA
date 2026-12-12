@@ -1253,9 +1253,9 @@ plot.snail(blobdir=".", output="blobdir_results.snail.svg")
 
 	if [ "${step7_parallel:-yes}" == "yes" ] && [ "$cores" -ge 6 ]; then
 		if [ -n "$reference" ]; then
-			# Allocate 65% of threads to BUSCO (pre || post MetaEuk/HMMER bottleneck), 25% to QUAST+Tapestry, 10% to Synteny
-			s7_thr_a=$(( cores * 25 / 100 )); [ "$s7_thr_a" -lt 2 ] && s7_thr_a=2
-			s7_thr_b=$(( cores * 65 / 100 )); [ "$s7_thr_b" -lt 4 ] && s7_thr_b=4
+			# Empirical Pareto balance across 3x23Mbp QUAST+Tapestry (40%) || concurrent pre/post BUSCO (45%, >=4t) || Synteny (15%)
+			s7_thr_a=$(( cores * 40 / 100 )); [ "$s7_thr_a" -lt 2 ] && s7_thr_a=2
+			s7_thr_b=$(( cores * 45 / 100 )); [ "$s7_thr_b" -lt 4 ] && s7_thr_b=4
 			s7_thr_c=$(( cores - s7_thr_a - s7_thr_b )); [ "$s7_thr_c" -lt 2 ] && s7_thr_c=2
 			echo -e "\nStep 7 parallel DAG (-S7p yes): QUAST+Tapestry=${s7_thr_a}t || BUSCO+BlobTools=${s7_thr_b}t || Synteny=${s7_thr_c}t"
 			_run_step7_quast_tapestry "$s7_thr_a" &

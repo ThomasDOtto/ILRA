@@ -288,9 +288,10 @@ for ((i=start; i<=end; i++)); do
 
 		if [ "$low_mem_mode" == "no" ]; then
 			eff_blocks=$parallel_block_size
-			# Scale chunk concurrency up to min(length_arr, cores/2, java_memory_mb/1024) so single-threaded
-			# GATK IndelRealigner phases overlap across chunks in 1-2 balanced waves instead of straggler waves.
-			auto_blocks=$(( cores / 2 ))
+			# Scale chunk concurrency gently up to min(8, length_arr, cores/4, java_memory_mb/1024)
+			# so 16 chunks run in 2 balanced 8+8 waves (eliminating the 5+5+5+1 straggler wave without 16-JVM I/O contention).
+			auto_blocks=$(( cores / 4 ))
+			[ "$auto_blocks" -gt 8 ] && auto_blocks=8
 			[ "$auto_blocks" -lt 1 ] && auto_blocks=1
 			max_mem_blocks=$(( java_memory_mb / 1024 ))
 			[ "$max_mem_blocks" -lt 1 ] && max_mem_blocks=1
