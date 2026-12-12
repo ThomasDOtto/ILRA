@@ -90,7 +90,9 @@ fi
 
 run_picard_dict() {
 	local ref_prefix=$1
-	if [ -f "$ICORN2_HOME/picard.jar" ]; then
+	if samtools dict -o "${ref_prefix}.dict" "${ref_prefix}.fa" 2>/dev/null; then
+		return 0
+	elif [ -f "$ICORN2_HOME/picard.jar" ]; then
 		java -XX:-UseParallelGC -XX:ParallelGCThreads=2 -jar "$ICORN2_HOME/picard.jar" CreateSequenceDictionary -R "${ref_prefix}.fa" -O "${ref_prefix}.dict" -TMP_DIR "$TMPDIR"
 	elif [ -n "${PICARD_JAR:-}" ] && [ -f "$PICARD_JAR" ]; then
 		java -XX:-UseParallelGC -XX:ParallelGCThreads=2 -jar "$PICARD_JAR" CreateSequenceDictionary -R "${ref_prefix}.fa" -O "${ref_prefix}.dict" -TMP_DIR "$TMPDIR"
@@ -213,6 +215,12 @@ for ((i=start; i<=end; i++)); do
 	fi
 
 	arr=($(ls -1S ./*splitter-part*.fa 2>/dev/null | sed 's,^\./,,'))
+	total_chunks=${#arr[@]}
+	ref_total_bytes=$(stat -c%s "../ICORN2.$refRoot.$i")
+	use_whole_snpomatic=0
+	if [[ "${ICORN2_WHOLE_SNPOMATIC:-yes}" == "yes" ]] && [ "$total_chunks" -gt 1 ] && (( ref_total_bytes <= maxsize )) && [ ! -s larger_contigs3.txt ]; then
+		use_whole_snpomatic=1
+	fi
 
 	# Per-chunk converged carry-forward (-Icf yes|chunk): skip GATK + SNP-o-matic on chunks whose contigs all had 0 accepted edits in round i-1
 	if [ "$i" -gt "$start" ] && [[ "${ICORN2_SKIP_CONVERGED:-whole}" == "yes" || "${ICORN2_SKIP_CONVERGED:-whole}" == "chunk" ]] && [ -s "../ICORN2_$((i-1))/iter.$((i-1)).General.stats" ]; then
@@ -234,15 +242,17 @@ for ((i=start; i<=end; i++)); do
 				pf_size=$(stat -c%s "$part_file")
 				all_conv=$(awk 'NR==FNR {ok[$1]=1; next} /^>/ {id=substr($1,2); total++; if (!(id in ok)) bad=1} END {print (total>0 && !bad) ? 1 : 0}' .converged_prev_contigs.txt "$part_file")
 				if (( pf_size <= maxsize )) && [ "$all_conv" -eq 1 ]; then
-					cp -f "$part_file" "${part_file}.$((i+1))"
-					mapfile -t _p_ctgs < <(grep "^>" "$part_file" | sed 's/^>//; s/[[:space:]].*//' | sort)
-					{
-						for _cat in SNP INS DEL HETERO Rej.SNP Rej.INS Rej.DEL; do
-							echo "$_cat"
-							for _c in "${_p_ctgs[@]}"; do printf '%s\t0\n' "$_c"; done
-						done
-					} > "${part_file}.$((i+1)).General.stats"
-					printf '0 reads scanned; 0 perfect (0.00%%)\n0 reads scanned; 0 perfect (0.00%%)\n' > "../out.ICORN2.CORRECT.${part_file%.*}.$i.o"
+					if [ "$use_whole_snpomatic" -eq 0 ]; then
+						cp -f "$part_file" "${part_file}.$((i+1))"
+						mapfile -t _p_ctgs < <(grep "^>" "$part_file" | sed 's/^>//; s/[[:space:]].*//' | sort)
+						{
+							for _cat in SNP INS DEL HETERO Rej.SNP Rej.INS Rej.DEL; do
+								echo "$_cat"
+								for _c in "${_p_ctgs[@]}"; do printf '%s\t0\n' "$_c"; done
+							done
+						} > "${part_file}.$((i+1)).General.stats"
+						printf '0 reads scanned; 0 perfect (0.00%%)\n0 reads scanned; 0 perfect (0.00%%)\n' > "../out.ICORN2.CORRECT.${part_file%.*}.$i.o"
+					fi
 					skipped_chunks=$((skipped_chunks + 1))
 				else
 					active_arr+=("$part_file")
@@ -258,8 +268,14 @@ for ((i=start; i<=end; i++)); do
 
 	length_arr=${#arr[@]}; export length_arr
 
-	# Native .fastq.gz reading via zlib-patched findknownsnps (0 GB temporary FASTQ decompression!)
-	echo -e "Using native .fastq.gz streaming in SNP-o-matic (no disk FASTQ decompression required)."
+	# Native .fastq.gz reading via zlib-patched OpenMP findknownsnps (0 GB temporary FASTQ/pileup disk!)
+	echo -e "Using native .fastq.gz OpenMP streaming in SNP-o-matic (whole_snpomatic=$use_whole_snpomatic, no disk FASTQ decompression required)."
+
+	if [ "$use_whole_snpomatic" -eq 1 ]; then
+		export ICORN2_CALL_ONLY=1
+	else
+		unset ICORN2_CALL_ONLY
+	fi
 
 	if [ "$length_arr" -gt 0 ]; then
 		parallel --verbose --joblog processing_split_parts_faidx_log_out_2.txt -j "$cores" samtools faidx {} ::: "${arr[@]}" &> processing_split_parts_faidx_log_out.txt
@@ -298,6 +314,25 @@ for ((i=start; i<=end; i++)); do
 			for part in "${arr[@]}"; do
 				"$ICORN2_HOME/icorn2.snpcall.correction.sh" "$part" "$seq_cores" "$readRoot" "$fragmentSize" "$part.$((i+1))" "$i" &> "$part.snpcall.correction.log"
 			done
+		fi
+	fi
+
+	if [ "$use_whole_snpomatic" -eq 1 ]; then
+		unset ICORN2_CALL_ONLY
+		mkdir -p whole_merged.out
+		: > whole_merged.out/gatk_variants.variants.ref.vcf
+		for _vf in ./*.out/gatk_variants.variants.*.vcf; do
+			[ -f "$_vf" ] || continue
+			grep -v '^#' "$_vf" >> whole_merged.out/gatk_variants.variants.ref.vcf || true
+		done
+		whole_omp_cores=$cores
+		[ "$low_mem_mode" == "yes" ] && [ "$whole_omp_cores" -gt 2 ] && whole_omp_cores=$(( whole_omp_cores / 2 ))
+		echo -e "\nExecuting single whole-assembly SNP-o-matic validation pass ($whole_omp_cores threads across $total_chunks chunks; $(wc -l < whole_merged.out/gatk_variants.variants.ref.vcf) candidate variant lines)...\n"
+		SNPOMATIC_TOTAL_THREADS="$whole_omp_cores" "$ICORN2_HOME/icorn2.correct.sh" "ref.fa" "whole_merged.out" "$readRoot" "$fragmentSize" "whole_merged.fa.$((i+1))" "${ICORN2_MIN_QUAL:-60}" &> "../out.ICORN2.CORRECT.whole_merged.$i.o"
+		rc_whole=$?
+		if [ "$rc_whole" != "0" ] || [ ! -s "whole_merged.out/whole_merged.fa.$((i+1))" ]; then
+			echo -e "\nERROR: Whole-assembly icorn2.correct.sh failed (rc=$rc_whole); see ../out.ICORN2.CORRECT.whole_merged.$i.o\n" >&2
+			exit 1
 		fi
 	fi
 	cd ../ || exit 1

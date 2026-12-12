@@ -1264,24 +1264,37 @@ sub callSubSNPoMaticPaired {
 }
 
 sub callSubSNPoMaticPairedV2 {
-  my $ref        = shift;
-  my $pileup     = shift;
-  my $readRoot      = shift;
-  my $insert_size= shift;
-  my $length=99;
-  my $tmp_pileup = "$pileup.$length.tmp";
+  my $ref         = shift;
+  my $pileup      = shift;
+  my $readRoot    = shift;
+  my $insert_size = shift;
+  my $threads     = shift;
+  my $stdout_file = shift;
+  if (!defined($threads) || $threads !~ /^\d+$/ || $threads < 1) {
+    $threads = (defined($ENV{SNPOMATIC_THREADS}) && $ENV{SNPOMATIC_THREADS} =~ /^\d+$/ && $ENV{SNPOMATIC_THREADS} > 0)
+               ? $ENV{SNPOMATIC_THREADS} : 1;
+  }
+  my $err_log = "$pileup.snpomatic.err";
+  my $out_redir = (defined($stdout_file) && $stdout_file ne "") ? " > $stdout_file" : "";
 
-  # call SNP (supports native .fastq.gz via zlib-patched findknownsnps, falling back to .fastq)
+  # Supports native .fastq.gz and compact --pileup_v2 --threads via upgraded 64-bit OpenMP findknownsnps
   my $fq1 = (-f "${readRoot}_1.fastq.gz") ? "${readRoot}_1.fastq.gz" : "${readRoot}_1.fastq";
   my $fq2 = (-f "${readRoot}_2.fastq.gz") ? "${readRoot}_2.fastq.gz" : "${readRoot}_2.fastq";
-  my $Call ="$SNPOMATIC_BIN --genome=$ref --fastq=$fq1 --fastq2=$fq2 --pileup=$tmp_pileup --fragment=$insert_size --chop=2";
-  !system("$Call 2> snpopmati.log_out.txt") or die "SNPoMatic did not run ok $Call \n";
-
-  $Call="awk '{ print \$1\":\"\$3\":\"\$5 }'  $tmp_pileup  > $pileup";
-
-  !system("$Call 2> snpopmati.log_out.txt") or die "awk did not run ok $Call \n";
-
-  unlink($tmp_pileup);
+  my $help_txt = `$SNPOMATIC_BIN 2>&1`;
+  if (defined($help_txt) && $help_txt =~ /--pileup_v2/) {
+    my $Call = "$SNPOMATIC_BIN --genome=$ref --fastq=$fq1 --fastq2=$fq2 --pileup_v2=$pileup --fragment=$insert_size --chop=2 --threads=$threads";
+    !system("$Call$out_redir 2> $err_log") or die "SNPoMatic did not run ok $Call \n";
+    unlink($err_log);
+  } else {
+    my $length = 99;
+    my $tmp_pileup = "$pileup.$length.tmp";
+    my $Call = "$SNPOMATIC_BIN --genome=$ref --fastq=$fq1 --fastq2=$fq2 --pileup=$tmp_pileup --fragment=$insert_size --chop=2";
+    !system("$Call$out_redir 2> $err_log") or die "SNPoMatic did not run ok $Call \n";
+    $Call = "awk '{ print \$1\":\"\$3\":\"\$5 }' $tmp_pileup > $pileup";
+    !system("$Call 2>> $err_log") or die "awk did not run ok $Call \n";
+    unlink($tmp_pileup);
+    unlink($err_log);
+  }
 }
 
 1;

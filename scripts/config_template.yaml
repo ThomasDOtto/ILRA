@@ -66,8 +66,10 @@ abacas_gap_size: 100                   # Number of 'N' bases inserted between ad
 pilon: "no"                            # Polisher engine: 'no' = iCORN2 (GATK/bcftools + native-.fastq.gz SNP-o-matic, default), 'yes' = Pilon
 polisher_caller: "gatk"                # iCORN2 variant caller: 'gatk' (bundled iCORN2 GenomeAnalysisTK.jar v2.0-35, default) or 'bcftools' (C/htslib haploid caller)
 step4_aligner: "bowtie2"               # Step 4 short-read aligner: 'bowtie2' (default, exact iCORN2 sensitivity) or 'bwa-mem3' (fast SIMD)
+step4_reorder: "no"                    # Pass --reorder to Bowtie2 for strict thread-count-invariant BAM record ordering ('no' [default] or 'yes')
 iterations_polishing: 3                # Number of iterative mapping + variant correction rounds in Step 4 (default 3)
 parts_icorn2_split: "auto"             # Split assembly into multi-contig parts for iCORN2 ('auto' = 0 for <=20 contigs, >=16 for >20 contigs; or integer >=0)
+icorn2_whole_snpomatic: "yes"          # Merge per-chunk VCFs into 1 whole-assembly multi-threaded SNP-o-matic pass when <=maxsize ('yes' [default] or 'no')
 icorn2_zero_var_skip: "yes"            # Skip SNP-o-matic whole-FASTQ scans on contig chunks with 0 candidate variants ('yes' or 'no', default 'yes')
 icorn2_skip_converged: "whole"         # Skip converged rounds/chunks in rounds 2..N ('whole' [default, 100% lossless], 'yes' [per-chunk], or 'no')
 icorn2_early_stop: -1                  # Stop remaining iCORN2 rounds early once total accepted SNPs+indels <= threshold (-1 = disabled [default], 0 = stop on 0)

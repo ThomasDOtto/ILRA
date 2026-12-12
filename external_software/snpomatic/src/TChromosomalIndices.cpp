@@ -359,7 +359,7 @@ int TChromosomalIndices::add_sequence ( char *begin , char *cur , int from , int
 }
 
 /// sequence_kmer MUST only contain As, Cs, Gs, or Ts
-uint TChromosomalIndices::calculate_index ( const char *sequence_kmer ) {
+uint TChromosomalIndices::calculate_index ( const char *sequence_kmer ) const {
 	uint ret = 0 ;
 	for ( int a = 0 ; a < index_length ; a++ ) {
 		ret = ( ret << 2 ) | ( ((uint)char2num[(uint)sequence_kmer[a]])-1 ) ;
@@ -368,7 +368,7 @@ uint TChromosomalIndices::calculate_index ( const char *sequence_kmer ) {
 }
 
 /// sequence_kmer MUST only contain As, Cs, Gs, or Ts
-index2type TChromosomalIndices::calculate_index2 ( const char *sequence_kmer ) {
+index2type TChromosomalIndices::calculate_index2 ( const char *sequence_kmer ) const {
 	uint ret = 0 ;
 	for ( int a = 0 ; a < index_length2 ; a++ ) {
 		ret = ( ret << 2 ) | ( ((uint)char2num[(uint)sequence_kmer[a]])-1 ) ;

@@ -110,13 +110,17 @@ if (( genome_size <= maxsize )); then
 		echo -e "\nSNP caller DONE... $genome\n"
 	fi
 
-	echo -e "\nCalling icorn2.correct.sh... $genome\n"
-	"$ICORN2_HOME/icorn2.correct.sh" "$genome" "$genome.out" "$readRoot" "$fragmentSize" "$outname" "${ICORN2_MIN_QUAL:-60}" &> "../out.ICORN2.CORRECT.${genome%.*}.$iternum.o"
-	return=$?
-	echo -e "\nicorn2.correct.sh DONE... $genome\n"
-	if [ "$return" != "0" ] ; then
-		echo "See errors of the iCORN2 correction script $ICORN2_HOME/icorn2.correct.sh"
-		exit 1
+	if [ "${ICORN2_CALL_ONLY:-0}" == "1" ]; then
+		echo -e "\nVariant calling completed for $genome (deferred to whole-assembly SNP-o-matic pass).\n"
+	else
+		echo -e "\nCalling icorn2.correct.sh... $genome\n"
+		SNPOMATIC_TOTAL_THREADS="$cores" "$ICORN2_HOME/icorn2.correct.sh" "$genome" "$genome.out" "$readRoot" "$fragmentSize" "$outname" "${ICORN2_MIN_QUAL:-60}" &> "../out.ICORN2.CORRECT.${genome%.*}.$iternum.o"
+		return=$?
+		echo -e "\nicorn2.correct.sh DONE... $genome\n"
+		if [ "$return" != "0" ] ; then
+			echo "See errors of the iCORN2 correction script $ICORN2_HOME/icorn2.correct.sh"
+			exit 1
+		fi
 	fi
 else
 	echo -e "\n\nCorrecting $genome with Pilon (exceeds maxsize=$maxsize)...\n\n"

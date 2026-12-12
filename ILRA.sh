@@ -457,7 +457,7 @@ if [[ "$debug" == "all" || "$debug" == "step4" || "$debug" == "step4i" ]]; then
 		mkdir -p "$dir/4.iCORN2"; cd "$dir/4.iCORN2" || exit 1
 		[ "$debug" != "step4i" ] && rm -rf ./*
 		if [ "$perform_correction" == "yes" ] && [ -f "${illuminaReads}_1.fastq.gz" ]; then
-			echo "iCORN2 parameters: caller=$polisher_caller, aligner=$step4_aligner, parts=$parts_icorn2_split, zero_var_skip=$icorn2_zero_var_skip, skip_converged=$icorn2_skip_converged, early_stop=$icorn2_early_stop, fragment_size=$icorn2_fragment_size, min_qual=$icorn2_min_qual, max_contig=$icorn2_max_contig_size, iterations=$number_iterations_icorn, bowtie2_maxins=$bowtie2_maxins"
+			echo "iCORN2 parameters: caller=$polisher_caller, aligner=$step4_aligner, reorder=$step4_reorder, parts=$parts_icorn2_split, whole_snpomatic=$icorn2_whole_snpomatic, zero_var_skip=$icorn2_zero_var_skip, skip_converged=$icorn2_skip_converged, early_stop=$icorn2_early_stop, fragment_size=$icorn2_fragment_size, min_qual=$icorn2_min_qual, max_contig=$icorn2_max_contig_size, iterations=$number_iterations_icorn, bowtie2_maxins=$bowtie2_maxins"
 			\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" icorn2.serial_bowtie2.sh \
 				"$illuminaReads" "$icorn2_fragment_size" "$dir/3.ABACAS2/03b.assembly.fa" \
 				1 "$number_iterations_icorn" "$blocks_size" "$cores" "$java_memory" \
@@ -511,6 +511,11 @@ if [[ "$debug" == "all" || "$debug" == "step4" || "$debug" == "step4i" ]]; then
 		mkdir -p "$dir/4.pilon"; cd "$dir/4.pilon" || exit 1; rm -rf ./*
 		if [ "$perform_correction" == "yes" ] && [ -f "${illuminaReads}_1.fastq.gz" ]; then
 			read -r -a bt2_pilon_extra <<< "$bowtie2_extra_args"
+			if [ "${step4_reorder:-no}" == "yes" ]; then
+				_has_p_ro=0
+				for _arg in "${bt2_pilon_extra[@]}"; do [ "$_arg" == "--reorder" ] && _has_p_ro=1; done
+				[ "$_has_p_ro" -eq 0 ] && bt2_pilon_extra+=(--reorder)
+			fi
 			for i in $(seq 1 1 "$number_iterations_icorn"); do
 				mkdir -p "$dir/4.pilon/iter_$i"
 				if [ "$i" -eq 1 ]; then

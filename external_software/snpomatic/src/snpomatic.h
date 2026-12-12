@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <stdint.h>
 
 using namespace std ;
 
@@ -102,16 +103,22 @@ class TAlignmentOutput {
 	public :
 	char *align ; ///< Two-dimensional alignment array for the bases.
 	char *qalign ; ///< Same as *align, but for quality.
+	vector <uint64_t> mask_lo ; ///< 70-bit lane occupancy mask (lanes 0..63) for compact --pileup_v2 mode.
+	vector <uint8_t> mask_hi ; ///< 70-bit lane occupancy mask (lanes 64..69) for compact --pileup_v2 mode.
+	bool compact_mode ;
 	vector <bool> align_full ; ///< Shortcut mechanism to speed up alignment of extreme depths.
 	
-	void init ( TChromosome *_chr ) ; ///< Initialization of align and qualign memory.
+	void init ( TChromosome *_chr , bool _compact = false ) ; ///< Initialization of align and qualign memory (or compact bitmask).
 
 	void show_pileup ( FILE *pileup , bool snps_only ) ; ///< Outputs the alignment to the given file.
+	void show_pileup_v2 ( FILE *pileup_v2 ) ; ///< Directly outputs compact chr:pos:cnt lines (eliminates GBs of temp pileup + awk).
 	void add_align ( const string &seq , const string &quality , uint pos , int chromosome ) ;
+	void add_align_compact ( uint seql , uint pos ) ;
 	TChromosome *chr ; ///< Pointer back to the chromosome.
 	
 	protected:
 	size_t align_size ;
+	size_t chr_len_cached ;
 } ;
 
 /// Stores secondary index, position, chromosome, and reverse/complement information. Heavily used by TChromosomalIndices.
@@ -132,8 +139,8 @@ class TChromosomalIndices {
 	void run ( chrvec *_chrs ) ;
 	void run_ends ( chrvec *_chrs , int min_length = 0 ) ;
 	void run_regions ( chrvec *_chrs , string filename ) ;
-	uint calculate_index ( const char *sequence_kmer ) ;
-	index2type calculate_index2 ( const char *sequence_kmer ) ;
+	uint calculate_index ( const char *sequence_kmer ) const ;
+	index2type calculate_index2 ( const char *sequence_kmer ) const ;
 	void save_index ( string filename ) ;
 	void load_index ( string filename ) ;
 	void uniqueness ( string filename ) ;
@@ -180,18 +187,20 @@ class TChromosomeAlign {
 	void align_solexa_paired ( string filename , string filename2 , uint read_length_1 , uint fragment_length , uint range ) ;
 	void align_solexa_fastq_variety ( string filename ) ;
 	void show_pileup ( bool snps_only = false ) ;
+	void show_pileup_v2 () ;
+	void get_align_solexa_read_const ( const char *_seq , uint l , pwi_vector &results ) const ;
 	void align_contigs ( chrvec &contigs , TChromosomalIndices &contig_index , uint maxerr , string output_filename ) ;
 	void add_nono_list ( string filename ) ;
-	bool is_nono ( const string &s ) ;
+	bool is_nono ( const string &s ) const ;
 	void dump_coverage () ;
 	void finish_sqlite ( int fragment , int variance , int read_length ) ;
 	void get_align_solexa_read ( const char *_seq , pwi_vector &results ) ;
 	
-	FILE *pileup , *binfile_no_match , *binfile_single_match , *binfile_multi_match , *snpsinreads ;
+	FILE *pileup , *pileup_v2 , *binfile_no_match , *binfile_single_match , *binfile_multi_match , *snpsinreads ;
 	FILE *binfile_iupac , *cigar , *wobble , *fragmentplot , *featuretable , *gffout , *coverage ;
 	FILE *indelplot , *inversions , *sqlite , *sam , *spancontigs , *faceaway , *rpa ;
 	bool using_bins , multimatch , singlematch , force_one_unique_match ;
-	uint chop , wobblemax , single_read_length ;
+	uint chop , wobblemax , single_read_length , num_threads ;
 	
 	protected:
 	

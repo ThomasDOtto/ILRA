@@ -1,4 +1,7 @@
 #include "snpomatic.h"
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 string dor ( string s ) { // Do Reverse
 	reverse ( s.begin() , s.end() ) ;
@@ -25,13 +28,14 @@ bool tpi_full_compare ( const TPositionWithIndex a , const TPositionWithIndex b 
 
 /// Constructor
 TChromosomeAlign::TChromosomeAlign ( chrvec &_chrs , TChromosomalIndices &_index ) {
-	pileup = binfile_no_match = binfile_single_match = binfile_multi_match = binfile_iupac = cigar = NULL ;
+	pileup = pileup_v2 = binfile_no_match = binfile_single_match = binfile_multi_match = binfile_iupac = cigar = NULL ;
 	wobble = fragmentplot = featuretable = gffout = coverage = snpsinreads = indelplot = inversions = NULL ;
 	sqlite = sam = spancontigs = faceaway = rpa = NULL ;
 	chrs = &_chrs ;
 	index = &_index ;
 	chop = 0 ;
 	wobblemax = 2 ;
+	num_threads = 1 ;
 	max_align = (uint) 2 << 30 ; // Just a very large number
 	fasta = false ;
 	use_nono = false ;
@@ -76,7 +80,11 @@ void TChromosomeAlign::dump_coverage () {
 /// Initialization (after constructor)
 void TChromosomeAlign::init () {
 	int i ;
-	if ( pileup ) for ( i = 0 ; i < chrs->size() ; i++ ) (*chrs)[i].ao.init(&((*chrs)[i])) ;
+	if ( pileup ) {
+		for ( i = 0 ; i < chrs->size() ; i++ ) (*chrs)[i].ao.init(&((*chrs)[i]), false) ;
+	} else if ( pileup_v2 ) {
+		for ( i = 0 ; i < chrs->size() ; i++ ) (*chrs)[i].ao.init(&((*chrs)[i]), true) ;
+	}
 	if ( sam ) {
 		fprintf ( sam , "@HD\tVN:1.0\n" ) ;
 		for ( i = 0 ; i < chrs->size() ; i++ ) {
@@ -104,8 +112,8 @@ void TChromosomeAlign::add_nono_list ( string filename ) {
 	use_nono = true ;
 }
 
-bool TChromosomeAlign::is_nono ( const string &s ) {
-	pair <TSVI , TSVI> ss = equal_range ( nono.begin() , nono.end() , s ) ;
+bool TChromosomeAlign::is_nono ( const string &s ) const {
+	pair <vector<string>::const_iterator , vector<string>::const_iterator> ss = equal_range ( nono.begin() , nono.end() , s ) ;
 	return ss.first != ss.second ;
 }
 
@@ -266,6 +274,45 @@ uint TChromosomeAlign::align_solexa_paired_read ( const string &name , const str
 	else if ( wobble ) run_wobble ( seq1 , seq2 , qual1 , qual2 , res1 , res2 , fragment_length ) ; // Don't do in chopped and unchopped state
 
 	return ret ;
+}
+
+void TChromosomeAlign::get_align_solexa_read_const ( const char *_seq , uint l , pwi_vector &results ) const {
+	char rc_buf[READ_CHAR_BUFFER] ;
+	bool has_rc = false ;
+	for ( uint offset = 0 ; offset < index->index_steps ; offset++ ) {
+		if ( offset + (uint)index->index_length_double > l ) break ;
+		uint i1 = index->calculate_index ( _seq + offset ) ;
+		const pwi_vector &bucket = index->position[i1] ;
+		if ( bucket.empty() ) continue ;
+		
+		TPositionWithIndex findme ;
+		findme.index2 = index->calculate_index2 ( _seq + offset + index->index_length ) ;
+		pair <pwi_vector::const_iterator , pwi_vector::const_iterator> pp = equal_range ( bucket.begin() , bucket.end() , findme ) ;
+
+		for ( pwi_vector::const_iterator it = pp.first ; it < pp.second ; ++it ) {
+			int p = it->position ;
+			if ( it->reverse_complement ) {
+				if ( p + (int)offset < (int)l ) continue ;
+				if ( !has_rc ) {
+					memcpy ( rc_buf , _seq , l ) ;
+					rc_buf[l] = 0 ;
+					REVERSE_COMPLEMENT_CHARP ( rc_buf ) ;
+					has_rc = true ;
+				}
+				const char *chrseq = (*chrs)[it->chromosome].sequence.c_str() ;
+				if ( !matchIUPAC ( rc_buf , chrseq + p - l + offset ) ) continue ;
+				p += offset ;
+			} else {
+				if ( p + l > (*chrs)[it->chromosome].sequence.length() ) continue ;
+				if ( p < (int)offset ) continue ;
+				const char *chrseq = (*chrs)[it->chromosome].sequence.c_str() ;
+				if ( !matchIUPAC ( _seq , chrseq + p - offset ) ) continue ;
+				p -= offset ;
+			}
+			results.push_back ( *it ) ;
+			if ( offset ) results.back().position = p ;
+		}
+	}
 }
 
 void TChromosomeAlign::get_align_solexa_read ( const char *_seq , pwi_vector &results ) {
@@ -1011,8 +1058,263 @@ void TChromosomeAlign::finish_sqlite ( int fragment , int variance , int read_le
 	if ( DEBUGGING ) { fprintf ( stdout , "done.\n" ) ; fflush(stdout); }
 }
 
+namespace {
+struct TCompactHit {
+	uint32_t chr ;
+	uint32_t pos ;
+	uint32_t seql ;
+} ;
+
+struct TFastPairRec {
+	string seq1 ;
+	string seq2 ;
+	bool has_iupac ;
+	bool skipped ;
+} ;
+
+static int paired_combine_compact_helper (
+	const pwi_vector &v1 , const pwi_vector &v2 ,
+	uint fragment_length , uint range , uint read_length_1 ,
+	uint seq1_length , uint seq2_length ,
+	bool force_one_unique , bool single_match ,
+	pwi_vector &tmp_a , pwi_vector &tmp_b ,
+	vector <TCompactHit> &hits_out )
+{
+	int ret = 0 ;
+	if ( force_one_unique && v1.size() > 1 && v2.size() > 1 ) return 0 ;
+	tmp_a.clear() ;
+	tmp_b.clear() ;
+	uint a = 0 , b = 0 ;
+	while ( a < v1.size() && b < v2.size() ) {
+		int chr = (int)v1[a].chromosome ;
+		int l1 = (int)v1[a].position + (int)fragment_length - (int)range - (int)read_length_1 ;
+		if ( l1 < (int)( v1[a].position + read_length_1 ) ) l1 = (int)( v1[a].position + read_length_1 ) ;
+		while ( b < v2.size() && ( (int)v2[b].chromosome < chr || ( (int)v2[b].chromosome == chr && (int)v2[b].position < l1 ) ) ) b++ ;
+		if ( b == v2.size() ) break ;
+		int l2 = (int)v1[a].position + (int)fragment_length + (int)range ;
+		for ( uint c = b ; c < v2.size() && chr == (int)v2[c].chromosome && (int)v2[c].position <= l2 ; c++ ) {
+			if ( (int)v2[c].position < l1 ) continue ;
+			if ( v1[a].reverse_complement == v2[c].reverse_complement ) continue ;
+			ret++ ;
+			tmp_a.push_back ( v1[a] ) ;
+			tmp_b.push_back ( v2[c] ) ;
+		}
+		a++ ;
+	}
+	if ( single_match && tmp_a.size() > 1 ) return ret ;
+	for ( size_t n = 0 ; n < tmp_a.size() ; n++ ) {
+		uint32_t chr = (uint32_t)tmp_a[n].chromosome ;
+		int position_a = tmp_a[n].reverse_complement ? ( (int)tmp_a[n].position - (int)seq1_length ) : (int)tmp_a[n].position ;
+		int position_b = tmp_b[n].reverse_complement ? ( (int)tmp_b[n].position - (int)seq2_length ) : (int)tmp_b[n].position ;
+		if ( position_a >= 0 ) {
+			TCompactHit h1 = { chr , (uint32_t)position_a , (uint32_t)seq1_length } ;
+			hits_out.push_back ( h1 ) ;
+		}
+		if ( position_b >= 0 ) {
+			TCompactHit h2 = { chr , (uint32_t)position_b , (uint32_t)seq2_length } ;
+			hits_out.push_back ( h2 ) ;
+		}
+	}
+	return ret ;
+}
+
+static uint align_pair_compact_helper (
+	const TChromosomeAlign *ca ,
+	const char *s1 , uint l1 ,
+	const char *s2 , uint l2 ,
+	uint read_length_1 , uint fragment_length , uint range , uint chop_val ,
+	pwi_vector &res1 , pwi_vector &res2 ,
+	pwi_vector &tmp_a , pwi_vector &tmp_b ,
+	vector <TCompactHit> &hits_out )
+{
+	res1.clear() ;
+	ca->get_align_solexa_read_const ( s1 , l1 , res1 ) ;
+	if ( !chop_val && res1.empty() ) return 0 ;
+	res2.clear() ;
+	ca->get_align_solexa_read_const ( s2 , l2 , res2 ) ;
+	if ( !chop_val && res2.empty() ) return 0 ;
+
+	int ret = 0 ;
+	if ( !res1.empty() && !res2.empty() ) {
+		sort ( res1.begin() , res1.end() , tpi_full_compare ) ;
+		sort ( res2.begin() , res2.end() , tpi_full_compare ) ;
+		ret += paired_combine_compact_helper ( res1 , res2 , fragment_length , range , read_length_1 , l1 , l2 , ca->force_one_unique_match , ca->singlematch , tmp_a , tmp_b , hits_out ) ;
+		ret += paired_combine_compact_helper ( res2 , res1 , fragment_length , range , read_length_1 , l2 , l1 , ca->force_one_unique_match , ca->singlematch , tmp_a , tmp_b , hits_out ) ;
+	}
+	if ( ret > 0 ) return (uint)ret ;
+
+	if ( chop_val > 0 && l1 > chop_val && l2 > chop_val && read_length_1 > chop_val ) {
+		char sub1[READ_CHAR_BUFFER] , sub2[READ_CHAR_BUFFER] ;
+		uint nl1 = l1 - chop_val , nl2 = l2 - chop_val , nrl1 = read_length_1 - chop_val ;
+
+		// 1) Chop end of R1, start of R2
+		memcpy ( sub1 , s1 , nl1 ) ; sub1[nl1] = 0 ;
+		memcpy ( sub2 , s2 + chop_val , nl2 ) ; sub2[nl2] = 0 ;
+		ret = (int)align_pair_compact_helper ( ca , sub1 , nl1 , sub2 , nl2 , nrl1 , fragment_length , range , 0 , res1 , res2 , tmp_a , tmp_b , hits_out ) ;
+
+		// 2) Chop start of R1, end of R2
+		if ( ret == 0 ) {
+			memcpy ( sub1 , s1 + chop_val , nl1 ) ; sub1[nl1] = 0 ;
+			memcpy ( sub2 , s2 , nl2 ) ; sub2[nl2] = 0 ;
+			ret = (int)align_pair_compact_helper ( ca , sub1 , nl1 , sub2 , nl2 , nrl1 , fragment_length , range , 0 , res1 , res2 , tmp_a , tmp_b , hits_out ) ;
+		}
+
+		// 3) Chop half from start & end
+		if ( ret == 0 ) {
+			uint chop1 = chop_val / 2 ;
+			memcpy ( sub1 , s1 + chop1 , nl1 ) ; sub1[nl1] = 0 ;
+			memcpy ( sub2 , s2 + chop1 , nl2 ) ; sub2[nl2] = 0 ;
+			ret = (int)align_pair_compact_helper ( ca , sub1 , nl1 , sub2 , nl2 , nrl1 , fragment_length , range , 0 , res1 , res2 , tmp_a , tmp_b , hits_out ) ;
+		}
+	}
+	return (uint)ret ;
+}
+} // anonymous namespace
+
 void TChromosomeAlign::align_solexa_paired ( string filename , string filename2 , uint read_length_1 , uint fragment_length , uint range ) {
 	if ( DEBUGGING ) { fprintf ( stdout , "Reading solexa pair data from %s ... " , filename.c_str() ) ; fflush(stdout); }
+
+	bool fast_compact_paired = ( pileup_v2 != NULL && pileup == NULL )
+		&& !filename2.empty() && !sam && !wobble && !sqlite && !rpa && !spancontigs
+		&& !inversions && !faceaway && !cigar && !gffout && !fragmentplot && !indelplot
+		&& !coverage && !snpsinreads && !featuretable && !using_bins && !multimatch ;
+
+	if ( fast_compact_paired ) {
+		gzFile f1 = gzopen ( filename.c_str() , "rb" ) ;
+		if ( !f1 ) { cerr << "Could not open FASTQ file \"" << filename << "\" - aborting." << endl ; exit ( 1 ) ; }
+		gzbuffer ( f1 , 1048576 ) ;
+		gzFile f2 = gzopen ( filename2.c_str() , "rb" ) ;
+		if ( !f2 ) { cerr << "Could not open FASTQ file \"" << filename2 << "\" - aborting." << endl ; exit ( 1 ) ; }
+		gzbuffer ( f2 , 1048576 ) ;
+
+		if ( range == 0 ) range = fragment_length / 4 ;
+		fragment_range = range ;
+
+		const size_t BATCH_CAP = 16384 ;
+		vector <TFastPairRec> batch ( BATCH_CAP ) ;
+		vector <vector<TCompactHit> > batch_hits ( BATCH_CAP ) ;
+		vector <uint> batch_matches ( BATCH_CAP , 0 ) ;
+		uint readcount = 0 , matched_reads = 0 , total_matches = 0 , skipped = 0 ;
+
+		int n_workers = ( num_threads > 1 ) ? (int)num_threads : 1 ;
+		bool done_reading = false ;
+
+		while ( !done_reading ) {
+			size_t n_rec1 = 0 , n_rec2 = 0 ;
+			#pragma omp parallel sections num_threads(2) if(n_workers > 1)
+			{
+				#pragma omp section
+				{
+					char buf[READ_CHAR_BUFFER] ;
+					while ( n_rec1 < BATCH_CAP ) {
+						buf[0] = 0 ;
+						if ( !gzgets ( f1 , buf , READ_CHAR_BUFFER ) || !buf[0] ) break ;
+						if ( use_nono ) {
+							char *p = buf ;
+							if ( *p == '>' || *p == '@' ) p++ ;
+							while ( *p == ' ' ) p++ ;
+							char *e = p ;
+							while ( *e > 13 ) e++ ;
+							*e = 0 ;
+							batch[n_rec1].skipped = is_nono ( string ( p ) ) ;
+						} else {
+							batch[n_rec1].skipped = false ;
+						}
+						buf[0] = 0 ;
+						if ( !gzgets ( f1 , buf , READ_CHAR_BUFFER ) ) break ;
+						char *e = buf ;
+						while ( *e > 13 ) e++ ;
+						*e = 0 ;
+						batch[n_rec1].seq1.assign ( buf , (size_t)( e - buf ) ) ;
+						// Consume '+' and quality lines of FASTQ (4-line records)
+						if ( !gzgets ( f1 , buf , READ_CHAR_BUFFER ) ) { n_rec1++ ; break ; }
+						if ( !gzgets ( f1 , buf , READ_CHAR_BUFFER ) ) { n_rec1++ ; break ; }
+						n_rec1++ ;
+					}
+				}
+				#pragma omp section
+				{
+					char buf2[READ_CHAR_BUFFER] ;
+					while ( n_rec2 < BATCH_CAP ) {
+						buf2[0] = 0 ;
+						if ( !gzgets ( f2 , buf2 , READ_CHAR_BUFFER ) || !buf2[0] ) break ;
+						buf2[0] = 0 ;
+						if ( !gzgets ( f2 , buf2 , READ_CHAR_BUFFER ) ) break ;
+						char *e2 = buf2 ;
+						while ( *e2 > 13 ) e2++ ;
+						*e2 = 0 ;
+						batch[n_rec2].seq2.assign ( buf2 , (size_t)( e2 - buf2 ) ) ;
+						if ( !gzgets ( f2 , buf2 , READ_CHAR_BUFFER ) ) { n_rec2++ ; break ; }
+						if ( !gzgets ( f2 , buf2 , READ_CHAR_BUFFER ) ) { n_rec2++ ; break ; }
+						n_rec2++ ;
+					}
+				}
+			}
+
+			size_t n_rec = ( n_rec1 < n_rec2 ) ? n_rec1 : n_rec2 ;
+			if ( n_rec < BATCH_CAP || gzeof ( f1 ) || gzeof ( f2 ) ) {
+				if ( n_rec == 0 ) break ;
+			}
+
+			#pragma omp parallel num_threads(n_workers) if(n_workers > 1)
+			{
+				pwi_vector res1 , res2 , tmp_a , tmp_b ;
+				res1.reserve ( 32 ) ; res2.reserve ( 32 ) ;
+				tmp_a.reserve ( 16 ) ; tmp_b.reserve ( 16 ) ;
+				#pragma omp for schedule(dynamic, 64)
+				for ( size_t i = 0 ; i < n_rec ; i++ ) {
+					batch_hits[i].clear() ;
+					batch_matches[i] = 0 ;
+					if ( batch[i].skipped ) continue ;
+					const string &s1 = batch[i].seq1 ;
+					const string &s2 = batch[i].seq2 ;
+					if ( s1.empty() && s2.empty() ) continue ;
+					bool bad = false ;
+					for ( size_t k = 0 ; k < s1.length() ; k++ ) {
+						if ( isIUPAC[(uchar)s1[k]] ) { bad = true ; break ; }
+					}
+					if ( !bad ) {
+						for ( size_t k = 0 ; k < s2.length() ; k++ ) {
+							if ( isIUPAC[(uchar)s2[k]] ) { bad = true ; break ; }
+						}
+					}
+					batch[i].has_iupac = bad ;
+					if ( bad ) continue ;
+					uint rl1 = (uint)s1.length() ;
+					batch_matches[i] = align_pair_compact_helper (
+						this , s1.c_str() , rl1 , s2.c_str() , (uint)s2.length() ,
+						rl1 , fragment_length , range , chop ,
+						res1 , res2 , tmp_a , tmp_b , batch_hits[i] ) ;
+				}
+			}
+
+			// Deterministic single-threaded commit in exact read order 0..n_rec-1
+			for ( size_t i = 0 ; i < n_rec ; i++ ) {
+				readcount++ ;
+				if ( batch[i].skipped ) { skipped++ ; continue ; }
+				uint m = batch_matches[i] ;
+				if ( m > 0 ) {
+					matched_reads++ ;
+					total_matches += m ;
+					const vector<TCompactHit> &hv = batch_hits[i] ;
+					for ( size_t h = 0 ; h < hv.size() ; h++ ) {
+						(*chrs)[hv[h].chr].ao.add_align_compact ( hv[h].seql , hv[h].pos ) ;
+					}
+				}
+			}
+
+			if ( n_rec < BATCH_CAP ) done_reading = true ;
+		}
+
+		gzclose ( f1 ) ;
+		gzclose ( f2 ) ;
+		if ( DEBUGGING ) {
+			fprintf ( stdout , "scanned %d solexa reads, %d (%2.2f%%) matched , %d total matches, %d skipped.\n" ,
+				readcount , matched_reads , readcount ? ( (float)matched_reads * 100 / readcount ) : 0.0f , total_matches , skipped ) ;
+			fflush ( stdout ) ;
+		}
+		return ;
+	}
 
 	gzFile file = gzopen ( filename.c_str() , "rb" ) ;
 	if ( !file ) {
@@ -1605,6 +1907,11 @@ void TChromosomeAlign::show_pileup ( bool snps_only ) {
 	for ( int chromosome = 0 ; chromosome < chrs->size() ; chromosome++ ) (*chrs)[chromosome].ao.show_pileup ( pileup , snps_only ) ;
 //	cerr << "SNPS searched : " << search_snps << ", found : " << found_snps << " (" << (found_snps*100/search_snps) << "%)" << endl ;
 //	if ( bogus ) cerr << "Bogus : " << bogus << endl ;
+}
+
+void TChromosomeAlign::show_pileup_v2 () {
+	if ( !pileup_v2 ) return ;
+	for ( int chromosome = 0 ; chromosome < (int)chrs->size() ; chromosome++ ) (*chrs)[chromosome].ao.show_pileup_v2 ( pileup_v2 ) ;
 }
 
 

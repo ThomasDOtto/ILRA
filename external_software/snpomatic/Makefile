@@ -1,7 +1,7 @@
 CXX ?= g++
-CXXFLAGS ?= -O3
+CXXFLAGS ?= -O3 -fopenmp
 CPPFLAGS ?=
-LDFLAGS ?=
+LDFLAGS ?= -fopenmp
 LIBS ?= -lm -lz
 
 OBJS = src/global_functions.o src/TChromosome.o src/TChromosomalIndices.o src/TAlignmentOutput.o src/TChromosomeAlign.o

@@ -89,11 +89,51 @@ if ($cand_count == 0 && lc($zero_var_skip) ne "no") {
 
   icornLib::writeString($ref_str,"$resultName.tmp");
 
-  # Generate SNPoMatic pileups of of both sequences
-  icornLib::callSubSNPoMaticPairedV2($genomeName,$pileupRef,$readRoot,$readRoot1FragmentSize);   # in itereation might
-                                              # not be needed, but
-                                              # more robuts
-  icornLib::callSubSNPoMaticPairedV2("$resultName.tmp",$pileupQry,$readRoot,$readRoot1FragmentSize);
+  # Generate SNPoMatic pileups of both sequences (concurrently when >=2 threads available, preserving exact Ref->Qry stdout order)
+  my $tot_threads = (defined($ENV{SNPOMATIC_TOTAL_THREADS}) && $ENV{SNPOMATIC_TOTAL_THREADS} =~ /^\d+$/ && $ENV{SNPOMATIC_TOTAL_THREADS} > 0)
+                    ? int($ENV{SNPOMATIC_TOTAL_THREADS})
+                    : ((defined($ENV{SNPOMATIC_THREADS}) && $ENV{SNPOMATIC_THREADS} =~ /^\d+$/ && $ENV{SNPOMATIC_THREADS} > 0)
+                       ? int($ENV{SNPOMATIC_THREADS}) : 2);
+  if ($tot_threads >= 2) {
+    my $t_ref = int(($tot_threads + 1) / 2);
+    my $t_qry = $tot_threads - $t_ref;
+    $t_qry = 1 if $t_qry < 1;
+    my $ref_out = "$pileupRef.stdout";
+    my $qry_out = "$pileupQry.stdout";
+    $| = 1;
+    my $pid_ref = fork();
+    die "fork failed for Ref SNPoMatic: $!\n" unless defined($pid_ref);
+    if ($pid_ref == 0) {
+      icornLib::callSubSNPoMaticPairedV2($genomeName, $pileupRef, $readRoot, $readRoot1FragmentSize, $t_ref, $ref_out);
+      POSIX::_exit(0);
+    }
+    my $pid_qry = fork();
+    if (!defined($pid_qry)) {
+      waitpid($pid_ref, 0);
+      die "fork failed for Qry SNPoMatic: $!\n";
+    }
+    if ($pid_qry == 0) {
+      icornLib::callSubSNPoMaticPairedV2("$resultName.tmp", $pileupQry, $readRoot, $readRoot1FragmentSize, $t_qry, $qry_out);
+      POSIX::_exit(0);
+    }
+    waitpid($pid_ref, 0);
+    my $rc_ref = $?;
+    waitpid($pid_qry, 0);
+    my $rc_qry = $?;
+    for my $sf ($ref_out, $qry_out) {
+      if (-f $sf) {
+        if (open(my $SFH, "<", $sf)) {
+          print while <$SFH>;
+          close($SFH);
+        }
+        unlink($sf);
+      }
+    }
+    die "Concurrent SNPoMatic failed (ref_rc=$rc_ref, qry_rc=$rc_qry)\n" if ($rc_ref != 0 || $rc_qry != 0);
+  } else {
+    icornLib::callSubSNPoMaticPairedV2($genomeName, $pileupRef, $readRoot, $readRoot1FragmentSize, 1);
+    icornLib::callSubSNPoMaticPairedV2("$resultName.tmp", $pileupQry, $readRoot, $readRoot1FragmentSize, 1);
+  }
 
   #reload the reference string, as it was changed:
   my $ref_str2   = icornLib::getFasta($genomeName);
@@ -101,6 +141,9 @@ if ($cand_count == 0 && lc($zero_var_skip) ne "no") {
   my $ref_pileupRef = icornLib::getPileupSNPoMaticV2($pileupRef,$ref_coverage);
 
   my $ref_pileupQry = icornLib::getPileupSNPoMaticV2($pileupQry,$ref_coverage);
+  unlink($pileupRef);
+  unlink($pileupQry);
+  unlink("$resultName.tmp");
 
   ## later the shift, as just for stats
  # my $ref_sizeChr   = icornLib::getSizeChr($ref_pileupRef);

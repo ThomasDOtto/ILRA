@@ -39,6 +39,8 @@ void die_with_description ( const char *msg = NULL ) {
 	cerr << "--gff=GFF_FILE           GFF file with SNPs (optional)\n" ;
 	cerr << "--uniqueness=FILE        Output a uniqueness data file for the reference; no Solexa reads needed; implies --noshortcuts (optional)\n" ;
 	cerr << "--pileup=FILE            Outputs complete pileup into that file (optional)\n" ;
+	cerr << "--pileup_v2=FILE         Outputs compact chr:pos:cnt pileup directly (optional)\n" ;
+	cerr << "--threads=NUMBER         Number of alignment worker threads (optional; default: SNPOMATIC_THREADS or 1)\n" ;
 	cerr << "--cigar=FILE             Outputs alignment in CIGAR format (optional)\n" ;
 	cerr << "--gffout=FILE            Outputs reads in GFF format (optional)\n" ;
 	cerr << "--coverage=FILENAME      Outputs (high depth) coverage data (optional)\n" ;
@@ -80,7 +82,7 @@ void die_with_description ( const char *msg = NULL ) {
 
 /// Well, guess what.
 int main ( int argc , char **argv ) {
-	string genome_file , gff_file , simple_snp_file , fastq_file , fastq2_file , fasta_file , pileup_file , bin_prefix , regions_file ;
+	string genome_file , gff_file , simple_snp_file , fastq_file , fastq2_file , fasta_file , pileup_file , pileup_v2_file , bin_prefix , regions_file ;
 	string cigar_file , wobble_file , nono , fragmentplot , featuretable , gffout , coverage_file , uniqueness , snpsinreads ;
 	string index_file , indelplot_file , inversions_file , chromosome , sqlite , sam_file , spancontigs , face_away , rpa ;
 	string binmask ( "1111" ) ;
@@ -100,6 +102,11 @@ int main ( int argc , char **argv ) {
 	int singlematch = false ;
 	int force_one_unique_match = false ;
 	int memory_save = 1 ;
+	uint num_threads = 1 ;
+	if ( const char *env_t = getenv ( "SNPOMATIC_THREADS" ) ) {
+		int et = atoi ( env_t ) ;
+		if ( et > 0 ) num_threads = (uint)et ;
+	}
 
 	// Parameters
 	static struct option long_options[] = {
@@ -114,6 +121,8 @@ int main ( int argc , char **argv ) {
 		{ "rpa" , optional_argument , 0 , 'R' } ,
 		{ "faceaway" , optional_argument , 0 , 'F' } ,
 		{ "pileup" , optional_argument , 0 , 'p' } ,
+		{ "pileup_v2" , required_argument , 0 , 'V' } ,
+		{ "threads" , required_argument , 0 , 'T' } ,
 		{ "bins" , optional_argument , 0 , 'b' } ,
 		{ "binmask" , optional_argument , 0 , 'z' } ,
 		{ "index" , optional_argument , 0 , 'x' } ,
@@ -167,6 +176,8 @@ int main ( int argc , char **argv ) {
 			case 'f' : gff_file = optarg ; break ;
 			case 'e' : coverage_file = optarg ; break ;
 			case 'p' : pileup_file = optarg ; break ;
+			case 'V' : pileup_v2_file = optarg ; break ;
+			case 'T' : { int nt = atoi ( optarg ) ; if ( nt > 0 ) num_threads = (uint)nt ; } break ;
 			case 'b' : bin_prefix = optarg ; break ;
 			case 'z' : binmask = optarg ; break ;
 			case 'F' : face_away = optarg ; break ;
@@ -249,24 +260,34 @@ int main ( int argc , char **argv ) {
 		if ( fastq_file.empty() && fasta_file.empty() ) return 0 ; // My work here is done
 	}
 	
-	if ( !fastq_file.empty() && !fastq2_file.empty() && pair_length == 0 ) { // Auto-detect read length
-		ifstream in ( fastq_file.c_str() ) ;
-		char tmp[10000] ;
-		in.getline ( tmp , 10000 ) ;
-		in.getline ( tmp , 10000 ) ;
-		in.close() ;
-		pair_length = strlen ( tmp ) ;
+	if ( !fastq_file.empty() && !fastq2_file.empty() && pair_length == 0 ) { // Auto-detect read length (gzip-aware)
+		gzFile gzin = gzopen ( fastq_file.c_str() , "rb" ) ;
+		if ( gzin ) {
+			char tmp[10000] ;
+			tmp[0] = 0 ;
+			gzgets ( gzin , tmp , 10000 ) ;
+			tmp[0] = 0 ;
+			gzgets ( gzin , tmp , 10000 ) ;
+			gzclose ( gzin ) ;
+			int rl = 0 ;
+			while ( tmp[rl] > 13 ) rl++ ;
+			pair_length = ( rl > 0 ) ? (uint)rl : 100 ;
+		} else {
+			pair_length = 100 ;
+		}
 		cout << "Setting read length to " << pair_length << endl ;
 	}
 	
 
 	// Now look at the Solexa reads and do the thing
 	TChromosomeAlign ca ( chrs , index ) ;
+	ca.num_threads = num_threads ;
 	ca.wobblemax = wobblemax ;
 	ca.multimatch = multimatch ;
 	ca.singlematch = singlematch ;
 	ca.force_one_unique_match = force_one_unique_match ;
 	if ( !pileup_file.empty() ) ca.pileup = fopen ( pileup_file.c_str() , "w" ) ;
+	if ( !pileup_v2_file.empty() ) ca.pileup_v2 = fopen ( pileup_v2_file.c_str() , "w" ) ;
 	if ( !cigar_file.empty() ) ca.cigar = fopen ( cigar_file.c_str() , "w" ) ;
 	if ( !fragmentplot.empty() ) ca.fragmentplot = fopen ( fragmentplot.c_str() , "w" ) ;
 	if ( !indelplot_file.empty() ) ca.indelplot = fopen ( indelplot_file.c_str() , "w" ) ;
@@ -313,6 +334,9 @@ int main ( int argc , char **argv ) {
 		if ( !fastq_file.empty() ) ca.align_solexa_paired ( fastq_file , fastq2_file , pair_length , fragment_length , variance ) ;
 	}
 	ca.show_pileup ( !regions_file.empty() || snpsonly ) ;
+	ca.show_pileup_v2 () ;
+	if ( ca.pileup ) { fclose ( ca.pileup ) ; ca.pileup = NULL ; }
+	if ( ca.pileup_v2 ) { fclose ( ca.pileup_v2 ) ; ca.pileup_v2 = NULL ; }
 	ca.dump_coverage () ;
 	ca.finish_sqlite ( fragment_length , variance , pair_length != 0 ? pair_length : ca.single_read_length ) ;
 	

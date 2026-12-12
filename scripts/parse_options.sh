@@ -95,8 +95,11 @@ Usage: ILRA.sh [-options config.yaml] [options]
                                         iCORN2 haploid variant caller: 'gatk' (default) or 'bcftools' (fast C/htslib --ploidy 1)
   -S4a | -step4_aligner <bowtie2|bwa-mem3>
                                         Step 4 short-read aligner: 'bowtie2' (default, exact iCORN2 sensitivity) or 'bwa-mem3' (fast SIMD)
+  -S4r | -step4_reorder <yes|no>        Pass --reorder to Bowtie2 for strict thread-count-invariant BAM record order ('no' default)
   -i   | -iterations_polishing <int>    Number of polishing iterations (default: 3)
   -P   | -parts_icorn2_split <auto|int> Split contigs into N parts for iCORN2 ('auto' default: 0 if <=20 contigs, >=16 if >20)
+  -Iwa | -icorn2_whole_snpomatic <yes|no>
+                                        Merge per-chunk VCFs into 1 whole-assembly multi-threaded SNP-o-matic pass when <=maxsize ('yes' default)
   -Izs | -icorn2_zero_var_skip <yes|no> Skip redundant SNP-o-matic FASTQ scans on chunks with 0 passing variants ('yes' default)
   -Icf | -icorn2_skip_converged <whole|yes|no>
                                         Skip converged rounds/chunks in rounds 2..N ('whole' default = lossless whole-assembly skip; 'yes' = per-chunk)
@@ -223,8 +226,10 @@ EOF
 		-p | -pilon) pilon=${arguments[index]} ;;
 		-Pc | -polisher_caller) polisher_caller=${arguments[index]} ;;
 		-S4a | -step4_aligner) step4_aligner=${arguments[index]} ;;
+		-S4r | -step4_reorder) step4_reorder=${arguments[index]} ;;
 		-i | -iterations_polishing) iterations_polishing=${arguments[index]} ;;
 		-P | -parts_icorn2_split) parts_icorn2_split=${arguments[index]} ;;
+		-Iwa | -icorn2_whole_snpomatic) icorn2_whole_snpomatic=${arguments[index]} ;;
 		-Izs | -icorn2_zero_var_skip) icorn2_zero_var_skip=${arguments[index]} ;;
 		-Icf | -icorn2_skip_converged) icorn2_skip_converged=${arguments[index]} ;;
 		-Ies | -icorn2_early_stop) icorn2_early_stop=${arguments[index]} ;;
@@ -402,8 +407,10 @@ fi
 : "${pilon:=no}"
 : "${polisher_caller:=gatk}"
 : "${step4_aligner:=bowtie2}"
+: "${step4_reorder:=no}"
 : "${iterations_polishing:=3}"
 : "${parts_icorn2_split:=auto}"
+: "${icorn2_whole_snpomatic:=yes}"
 : "${icorn2_zero_var_skip:=yes}"
 : "${icorn2_skip_converged:=whole}"
 : "${icorn2_early_stop:=-1}"
@@ -482,7 +489,7 @@ _reject_shell_meta() {
 }
 
 for _yn_key in dry_run non_interactive correction_illumina_reads qc_reads megablast_dust \
-	filter_using_illumina merging_two_sided pilon icorn2_zero_var_skip step5_bait_organelles \
+	filter_using_illumina merging_two_sided pilon step4_reorder icorn2_whole_snpomatic icorn2_zero_var_skip step5_bait_organelles \
 	kraken2_use_daemon kraken2_keep_daemon kraken2_fast_mode kraken2_keep_unclassified \
 	quality_assessment structural_variants convert_tables_excel tidy_tmp_files tidy_report_files \
 	step7_reuse_bams step7_parallel low_memory low_space ai_qc_pdf; do
@@ -753,6 +760,8 @@ java_xms_mb=$(( java_mem_mb / 4 ))
 export _JAVA_OPTIONS="-Xms${java_xms_mb}m -Xmx${java_memory}"
 export POLISHER_CALLER="$polisher_caller"
 export STEP4_ALIGNER="$step4_aligner"
+export STEP4_REORDER="$step4_reorder"
+export ICORN2_WHOLE_SNPOMATIC="$icorn2_whole_snpomatic"
 export ICORN2_ZERO_VAR_SKIP="$icorn2_zero_var_skip"
 export ICORN2_SKIP_CONVERGED="$icorn2_skip_converged"
 export ICORN2_EARLY_STOP="$icorn2_early_stop"
@@ -765,4 +774,4 @@ export BOWTIE2_EXTRA_ARGS="$bowtie2_extra_args"
 export PILON_FIX="$pilon_fix"
 export illumina_reads_is_acc corrected_reads_is_acc raw_long_reads_is_acc
 export name telomere_seq_1 telomere_seq_2 debug quality_step compression_level step2b_aligner blast_batch_size
-export polisher_caller step4_aligner parts_icorn2_split icorn2_zero_var_skip icorn2_skip_converged icorn2_early_stop step5_bait_organelles step5_max_depth step7_reuse_bams step7_max_depth step7_parallel max_depth_illumina max_depth_long
+export polisher_caller step4_aligner step4_reorder parts_icorn2_split icorn2_whole_snpomatic icorn2_zero_var_skip icorn2_skip_converged icorn2_early_stop step5_bait_organelles step5_max_depth step7_reuse_bams step7_max_depth step7_parallel max_depth_illumina max_depth_long

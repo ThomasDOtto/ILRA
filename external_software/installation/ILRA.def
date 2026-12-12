@@ -85,7 +85,6 @@ dependencies:
   - canu>=2.2
   - spades>=3.15.5,<4.0
   - prodigal>=2.6.3
-  - picard>=2.27.5
   - pilon>=1.24
   - kraken2>=2.17.1
   - krakentools>=1.2
@@ -254,13 +253,17 @@ PY_PATCHES
 
     # --------------------------------------------------------------------------
     # 3. Minimal Legacy JRE 7 for iCORN2's 2012 GenomeAnalysisTK.jar
-    #    (All modern Java tools—Picard, Pilon, Artemis/ACT, FastQC—share /opt/conda's OpenJDK 17)
+    #    (All modern Java tools—Pilon, Artemis/ACT, FastQC—share /opt/conda's OpenJDK; samtools dict replaces Picard)
     # --------------------------------------------------------------------------
     mkdir -p "$TMPDIR/jdk7_unpack" /opt/jdk7
     curl -fsSL --retry 5 https://repo.huaweicloud.com/java/jdk/7u80-b15/jdk-7u80-linux-x64.tar.gz -o "$TMPDIR/jdk7.tar.gz"
     tar -xzf "$TMPDIR/jdk7.tar.gz" -C "$TMPDIR/jdk7_unpack" --strip-components=1
     mv "$TMPDIR/jdk7_unpack/jre/"* /opt/jdk7/
-    rm -rf "$TMPDIR/jdk7_unpack" "$TMPDIR/jdk7.tar.gz" /opt/jdk7/plugin /opt/jdk7/lib/desktop /opt/jdk7/lib/javaws.jar /opt/jdk7/lib/plugin.jar /opt/jdk7/lib/deploy*
+    rm -rf "$TMPDIR/jdk7_unpack" "$TMPDIR/jdk7.tar.gz" \
+        /opt/jdk7/plugin /opt/jdk7/lib/desktop /opt/jdk7/lib/javaws.jar /opt/jdk7/lib/plugin.jar /opt/jdk7/lib/deploy* \
+        /opt/jdk7/lib/jfx* /opt/jdk7/lib/ext/jfx* \
+        /opt/jdk7/lib/amd64/libjfx* /opt/jdk7/lib/amd64/libjavafx* /opt/jdk7/lib/amd64/libglass* \
+        /opt/jdk7/lib/amd64/libgstreamer* /opt/jdk7/lib/amd64/libprism* /opt/jdk7/lib/amd64/libfxplugins*
     chmod +x /opt/jdk7/bin/*
 
     # --------------------------------------------------------------------------
@@ -310,13 +313,12 @@ PY_PATCHES
     rm -rf /ILRA/.git /ILRA/test_data /ILRA/PlasmodiumGenomes
 
     make -C /ILRA/external_software/snpomatic clean
-    make -C /ILRA/external_software/snpomatic CXXFLAGS="-O3" findknownsnps
+    make -C /ILRA/external_software/snpomatic CXXFLAGS="-O3 -fopenmp" LDFLAGS="-fopenmp" findknownsnps
+    strip --strip-unneeded /ILRA/external_software/snpomatic/findknownsnps
     cp -f /ILRA/external_software/snpomatic/findknownsnps /ILRA/external_software/iCORN2/findknownsnps
     cp -f /ILRA/external_software/snpomatic/findknownsnps /usr/local/bin/findknownsnps
     make -C /ILRA/external_software/snpomatic clean
 
-    PICARD_JAR_PATH=$(find /opt/conda/share -name "picard.jar" | head -1)
-    [ -n "$PICARD_JAR_PATH" ] && ln -sf "$PICARD_JAR_PATH" /ILRA/external_software/iCORN2/picard.jar
     ln -sf /opt/jdk7 /ILRA/external_software/iCORN2/jdk1.7.0_80
 
     chmod +x /ILRA/ILRA.sh /ILRA/bin/* /ILRA/scripts/* \
@@ -327,27 +329,138 @@ PY_PATCHES
         /ILRA/external_software/iCORN2/findknownsnps
 
     # --------------------------------------------------------------------------
-    # 6. Prune Build-Only Compilers, GUI Toolkits, Caches & Headers (~3.8 GB saved)
+    # 6. Prune Build-Only Compilers, GUI/LLVM/Chromium Bloat, Unused Assets & Strip Libraries (~5.2 GB saved -> <1 GiB SIF)
     # --------------------------------------------------------------------------
-    # Remove Qt5/LLVM/Clang GUI stack pulled in by conda gnuplot (replaced by headless /usr/bin/gnuplot from gnuplot-nox),
-    # build-only C/C++/Fortran compilers pulled in by r-base (keeping all runtime libgcc/libstdcxx/libgomp/libgfortran .so's),
-    # and duplicate polars-runtime-32 wheel (polars uses polars-runtime-compat by default).
-    for pkg in gnuplot qt-main libllvm15 libllvm19 libclang13 libclang-cpp15 \
-               gcc_impl_linux-64 gxx_impl_linux-64 gfortran_impl_linux-64 \
-               gcc_linux-64 gxx_linux-64 gfortran_linux-64 \
-               binutils_impl_linux-64 binutils_linux-64 \
-               libgcc-devel_linux-64 libstdcxx-devel_linux-64 \
-               kernel-headers_linux-64 sysroot_linux-64 \
-               polars-runtime-32; do
-        micromamba remove --force -y -n base "$pkg" >/dev/null 2>&1 || true
+    # Dynamically identify and remove all build-only compilers, Qt/LLVM/Clang libraries (across any Conda version bump),
+    # headless Chromium (kaleido-core + mathjax), build-time Ruby/yaggo, and duplicate polars-runtime-32.
+    mapfile -t _PRUNE_PKGS < <(/opt/conda/bin/python3 - <<'FIND_PRUNE'
+import fnmatch, glob, json
+PATTERNS = [
+    "gnuplot", "qt-main", "qt6-*", "qt-*",
+    "libllvm*", "llvm*", "libclang*", "clang*", "libsanitizer*",
+    "gcc_impl*", "gxx_impl*", "gfortran_impl*",
+    "gcc_linux*", "gxx_linux*", "gfortran_linux*",
+    "binutils_impl*", "binutils_linux*",
+    "libgcc-devel*", "libstdcxx-devel*",
+    "kernel-headers*", "sysroot_linux*",
+    "polars-runtime-32", "kaleido-core", "python-kaleido", "mathjax",
+    "yaggo", "ruby",
+]
+found = set()
+for jf in glob.glob("/opt/conda/conda-meta/*.json"):
+    with open(jf, "r", encoding="utf-8") as fh:
+        name = json.load(fh).get("name", "")
+    if any(fnmatch.fnmatch(name, pat) for pat in PATTERNS):
+        found.add(name)
+for p in sorted(found):
+    print(p)
+FIND_PRUNE
+    )
+    for pkg in "${_PRUNE_PKGS[@]}"; do
+        [ -n "$pkg" ] && micromamba remove --force -y -n base "$pkg" >/dev/null 2>&1 || true
     done
     micromamba clean --all --yes || true
+
+    # Trim /opt/bwa-mem3 to the exact runtime binary + ldd shared-library closure (~127 MB -> ~38 MB)
+    # and deduplicate Sanger Artemis shaded JARs + BBMap taxonomy tree + unused QUAST GlimmerHMM/Circos assets
+    /opt/conda/bin/python3 - <<'SLIM_RUNTIME'
+import glob, os, re, shutil, subprocess, zipfile
+
+# 1. Minimal ldd closure for /opt/bwa-mem3
+bwa3 = "/opt/bwa-mem3/bin/bwa-mem3"
+if os.path.exists(bwa3):
+    keep = {bwa3, os.path.realpath(bwa3)}
+    queue = [os.path.realpath(bwa3)]
+    while queue:
+        cur = queue.pop()
+        out = subprocess.check_output(["ldd", cur], text=True, stderr=subprocess.DEVNULL)
+        for m in re.finditer(r"=>\s+(\S+)", out):
+            p = m.group(1)
+            if p.startswith("/opt/bwa-mem3"):
+                rp = os.path.realpath(p)
+                if p not in keep:
+                    keep.add(p)
+                if rp not in keep:
+                    keep.add(rp)
+                    queue.append(rp)
+                # Also keep intermediate symlinks in /opt/bwa-mem3/lib matching the soname prefix
+                base_so = os.path.basename(p)
+                sdir = os.path.dirname(p)
+                cand = os.path.join(sdir, base_so)
+                if os.path.lexists(cand):
+                    keep.add(cand)
+    for root, dirs, files in os.walk("/opt/bwa-mem3", topdown=False):
+        for fn in files:
+            fp = os.path.join(root, fn)
+            if fp not in keep:
+                try:
+                    os.unlink(fp)
+                except OSError:
+                    pass
+        for dn in dirs:
+            dp = os.path.join(root, dn)
+            if os.path.islink(dp) and dp not in keep:
+                try:
+                    os.unlink(dp)
+                except OSError:
+                    pass
+            elif os.path.isdir(dp) and not os.listdir(dp):
+                try:
+                    os.rmdir(dp)
+                except OSError:
+                    pass
+
+# 2. Deduplicate Artemis 4x shaded fat JARs (act.jar already contains ArtemisMain, ActMain, BamView, DNAPlotter)
+for adir in glob.glob("/opt/conda/share/artemis-*/dist"):
+    act_jar = os.path.join(adir, "act.jar")
+    if os.path.isfile(act_jar):
+        with zipfile.ZipFile(act_jar) as zf:
+            names = set(zf.namelist())
+        if any("ArtemisMain.class" in n for n in names) and any("ActMain.class" in n for n in names):
+            for dup in ("artemis.jar", "bamview.jar", "dnaplotter.jar"):
+                dp = os.path.join(adir, dup)
+                if os.path.isfile(dp) and not os.path.islink(dp):
+                    os.unlink(dp)
+                    os.symlink("act.jar", dp)
+
+# 3. Deduplicate BBMap tree.taxtree.gz if duplicated across /opt/conda/opt and /opt/conda/share
+bb_trees = [p for p in glob.glob("/opt/conda/**/tree.taxtree.gz", recursive=True) if os.path.isfile(p) and not os.path.islink(p)]
+if len(bb_trees) > 1:
+    canon = bb_trees[0]
+    for extra in bb_trees[1:]:
+        if os.stat(extra).st_ino != os.stat(canon).st_ino:
+            os.unlink(extra)
+            os.symlink(canon, extra)
+
+# 4. Keep only root.dat + en*.dat in Babel locale-data (used by Sphinx HTML builder)
+for ldat in glob.glob("/opt/conda/lib/python*/site-packages/babel/locale-data/*.dat"):
+    bn = os.path.basename(ldat)
+    if bn != "root.dat" and not bn.startswith("en"):
+        os.unlink(ldat)
+
+# 5. Remove Python package test suites & __pycache__ bloat? Keep .pyc for fast startup, remove heavy test data dirs
+for tdir in glob.glob("/opt/conda/lib/python*/site-packages/*/tests") + glob.glob("/opt/conda/lib/python*/site-packages/*/*/tests"):
+    if os.path.isdir(tdir) and not os.path.islink(tdir):
+        shutil.rmtree(tdir, ignore_errors=True)
+SLIM_RUNTIME
+
     rm -rf /opt/conda/pkgs /opt/bwa-mem3/pkgs \
            /opt/conda/include /opt/bwa-mem3/include \
            /opt/conda/man /opt/conda/doc /opt/conda/share/doc /opt/conda/share/gtk-doc \
+           /opt/conda/share/glimmerhmm/trained_dir \
+           /opt/conda/data/karyotype \
            /opt/conda/lib/jvm/lib/src.zip /opt/conda/lib/jvm/jmods /opt/conda/lib/jvm/demo /opt/conda/lib/jvm/man /opt/conda/lib/jvm/include \
+           /opt/conda/lib/jvm/lib/server/*.jsa \
+           /opt/conda/conda-meta \
            /usr/local/bin/micromamba
     find /opt/conda /opt/bwa-mem3 -name '*.a' -delete 2>/dev/null || true
+
+    # Strip debug/unneeded symbol tables from C/C++ shared libraries and heavy C++ aligner/BLAST/SPAdes binaries
+    find /opt/conda/lib /opt/bwa-mem3/lib -type f -name '*.so*' \
+        ! -name '*_polars*' ! -name '*_blobtk*' -exec strip --strip-unneeded {} + 2>/dev/null || true
+    for _bin in /opt/conda/bin/spades-* /opt/conda/bin/bowtie2-* /opt/conda/bin/blast* /opt/conda/bin/rps* /opt/conda/bin/tblast* /opt/bwa-mem3/bin/bwa-mem3; do
+        [ -f "$_bin" ] && [ ! -L "$_bin" ] && strip --strip-unneeded "$_bin" 2>/dev/null || true
+    done
 
     apt-mark manual libgomp1 zlib1g libbz2-1.0 liblzma5 gnuplot-nox
     apt-get purge -qy --auto-remove build-essential gcc g++ make git
@@ -360,11 +473,13 @@ PY_PATCHES
     export R_LIBS_USER="-"
     export R_LIBS=""
     Rscript -e 'library(ggplot2); library(scales); library(reshape2); library(writexl); library(data.table)'
-    python3 -c 'import yaml, pypdf, multiqc, sphinx, igv_reports, polars, blobtools; from blobtk import plot'
+    python3 -c 'import yaml, pypdf, multiqc, sphinx, igv_reports, polars, blobtools, plotly; from blobtk import plot'
+    multiqc --version >/dev/null
     blastn -version >/dev/null
-    bwa-mem3 2>&1 | head -n 1 >/dev/null || true
+    (bwa-mem3 2>&1 || true) | grep -qi 'Usage'
     bowtie2 --version >/dev/null
     samtools --version >/dev/null
+    printf '>c1\nACGT\n' | samtools dict - >/dev/null
     bcftools --version >/dev/null
     k2 --version >/dev/null
     busco --version >/dev/null
@@ -374,7 +489,8 @@ PY_PATCHES
     canu -version >/dev/null
     gnuplot --version >/dev/null
     /opt/jdk7/bin/java -version >/dev/null 2>&1
-    findknownsnps 2>&1 | head -n 1 >/dev/null || true
+    (/opt/jdk7/bin/java -jar /ILRA/external_software/iCORN2/GenomeAnalysisTK.jar -h 2>&1 || true) | grep -q 'Genome Analysis Toolkit'
+    (findknownsnps 2>&1 || true) | grep -q -- '--pileup_v2'
     /ILRA/ILRA.sh -h >/dev/null
 
 %environment

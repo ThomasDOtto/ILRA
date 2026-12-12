@@ -61,6 +61,11 @@ fi
 if [ "$s4_aligner" == "bowtie2" ]; then
 	bt2_extra_str="${BOWTIE2_EXTRA_ARGS:---very-sensitive -N 1 -L 31 --rdg 5,2}"
 	read -r -a bt2_extra <<< "$bt2_extra_str"
+	if [ "${STEP4_REORDER:-no}" == "yes" ]; then
+		_has_reorder=0
+		for _arg in "${bt2_extra[@]}"; do [ "$_arg" == "--reorder" ] && _has_reorder=1; done
+		[ "$_has_reorder" -eq 0 ] && bt2_extra+=(--reorder)
+	fi
 	echo -e "\nCalling Bowtie2 (-X $insertSize ${bt2_extra[*]}) + streaming samtools fixmate/sort/markdup..."
 	bowtie2-build --threads "$cores" "$genome" "$output_folder/$genome" &> "$resultname/bowtiebuild.log_out.txt"
 	bowtie2 -t -x "$output_folder/$genome" -p "$cores" -X "$insertSize" --rg-id "$readRoot" --rg "SM:1" "${bt2_extra[@]}" \

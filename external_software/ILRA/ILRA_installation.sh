@@ -170,13 +170,13 @@ for ap in glob.glob(os.path.join(prefix, "lib", "python*", "site-packages", "tap
     py_compile.compile(ap, doraise=True)
 PY_PATCHES
 
-echo "3. Building patched 64-bit zlib SNP-o-matic (findknownsnps)..."
+echo "3. Building patched 64-bit zlib + OpenMP SNP-o-matic (findknownsnps)..."
 make -C "$EXTERNAL_SOFTWARE_DIR/snpomatic" clean
 make -C "$EXTERNAL_SOFTWARE_DIR/snpomatic" \
 	CXX="${CXX:-$ENV_PREFIX/bin/x86_64-conda-linux-gnu-g++}" \
-	CXXFLAGS="-O3" \
+	CXXFLAGS="-O3 -fopenmp" \
 	CPPFLAGS="-I$ENV_PREFIX/include" \
-	LDFLAGS="-L$ENV_PREFIX/lib -Wl,-rpath,$ENV_PREFIX/lib" \
+	LDFLAGS="-fopenmp -L$ENV_PREFIX/lib -Wl,-rpath,$ENV_PREFIX/lib" \
 	findknownsnps
 cp -f "$EXTERNAL_SOFTWARE_DIR/snpomatic/findknownsnps" "$EXTERNAL_SOFTWARE_DIR/iCORN2/findknownsnps"
 cp -f "$EXTERNAL_SOFTWARE_DIR/snpomatic/findknownsnps" "$ENV_PREFIX/bin/findknownsnps"
@@ -197,12 +197,9 @@ chmod -R +x NGenomeSyn-1.41/bin/*
 ln -sf NGenomeSyn-1.41/bin/GetTwoGenomeSyn.pl .
 ln -sf NGenomeSyn-1.41/bin/NGenomeSyn .
 
-echo "5. Configuring iCORN2 links & minimal isolated JRE 7 runtime (Picard/Pilon/Artemis share ILRA_env OpenJDK 17)..."
+echo "5. Configuring iCORN2 links & minimal isolated JRE 7 runtime (Pilon/Artemis share ILRA_env OpenJDK)..."
 cd "$EXTERNAL_SOFTWARE_DIR/iCORN2"
 ln -sf "$ENV_PREFIX/bin/fasta-splitter" fasta-splitter
-ln -sf "$ENV_PREFIX/bin/picard" picard
-PICARD_JAR_PATH=$(find "$ENV_PREFIX" -name "picard.jar" | head -1)
-[ -n "$PICARD_JAR_PATH" ] && ln -sf "$PICARD_JAR_PATH" picard.jar
 
 if [ ! -x "$EXTERNAL_SOFTWARE_DIR/iCORN2/jdk1.7.0_80/bin/java" ]; then
 	mkdir -p "$EXTERNAL_SOFTWARE_DIR/iCORN2/.jdk7_tmp" "$EXTERNAL_SOFTWARE_DIR/iCORN2/jdk1.7.0_80"
