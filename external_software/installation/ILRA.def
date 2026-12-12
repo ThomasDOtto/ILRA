@@ -337,7 +337,7 @@ PY_PATCHES
 import fnmatch, glob, json
 PATTERNS = [
     "gnuplot", "qt-main", "qt6-*", "qt-*",
-    "libllvm*", "llvm*", "libclang*", "clang*", "libsanitizer*",
+    "libllvm*", "llvmdev*", "llvm-tools*", "libclang*", "clang*", "libsanitizer*",
     "gcc_impl*", "gxx_impl*", "gfortran_impl*",
     "gcc_linux*", "gxx_linux*", "gfortran_linux*",
     "binutils_impl*", "binutils_linux*",
@@ -432,16 +432,13 @@ if len(bb_trees) > 1:
             os.unlink(extra)
             os.symlink(canon, extra)
 
-# 4. Keep only root.dat + en*.dat in Babel locale-data (used by Sphinx HTML builder)
-for ldat in glob.glob("/opt/conda/lib/python*/site-packages/babel/locale-data/*.dat"):
-    bn = os.path.basename(ldat)
-    if bn != "root.dat" and not bn.startswith("en"):
-        os.unlink(ldat)
-
-# 5. Remove Python package test suites & __pycache__ bloat? Keep .pyc for fast startup, remove heavy test data dirs
+# 4. Remove heavy Python package test suites (deduplicating python3.1 -> python3.11 symlinks)
+seen_tdirs = set()
 for tdir in glob.glob("/opt/conda/lib/python*/site-packages/*/tests") + glob.glob("/opt/conda/lib/python*/site-packages/*/*/tests"):
-    if os.path.isdir(tdir) and not os.path.islink(tdir):
-        shutil.rmtree(tdir, ignore_errors=True)
+    rp = os.path.realpath(tdir)
+    if rp not in seen_tdirs and os.path.isdir(rp):
+        seen_tdirs.add(rp)
+        shutil.rmtree(rp, ignore_errors=True)
 SLIM_RUNTIME
 
     rm -rf /opt/conda/pkgs /opt/bwa-mem3/pkgs \
