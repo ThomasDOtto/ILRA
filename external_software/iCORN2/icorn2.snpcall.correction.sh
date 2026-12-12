@@ -27,7 +27,8 @@ fi
 
 if [ -n "$length_arr" ] && [ "$length_arr" -gt 0 ]; then
 	denom=$length_arr
-	[ -n "$parallel_block_size" ] && [ "$parallel_block_size" -lt "$denom" ] && denom=$parallel_block_size
+	active_blocks=${eff_blocks:-${parallel_block_size:-1}}
+	[ -n "$active_blocks" ] && [ "$active_blocks" -lt "$denom" ] && denom=$active_blocks
 	[ "$denom" -lt 1 ] && denom=1
 	xmx_part_mb=$(( java_memory_mb * 4 / (denom * 5) ))
 else
@@ -75,7 +76,12 @@ ln -sf "$genome.bam.bai" "$output_folder/${genome}.bai"
 export _JAVA_OPTIONS="-Xms${xms_part_mb}m -Xmx${xmx_part_mb}m"
 
 aln="$output_folder/$genome.bam"
-cores=$((cores * 2))
+# Avoid CPU oversubscription when eff_blocks already saturates cores/2 (keep >=2 threads for GATK -nt when cores allow)
+if [ "${eff_blocks:-1}" -le "${parallel_block_size:-5}" ]; then
+	cores=$((cores * 2))
+elif [ "$cores" -lt 2 ]; then
+	cores=2
+fi
 genome_size=$(stat --printf="%s" "$genome")
 maxsize=${maxsize:-${ICORN2_MAX_CONTIG_SIZE:-60000000}}
 

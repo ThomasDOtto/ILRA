@@ -288,8 +288,17 @@ for ((i=start; i<=end; i++)); do
 
 		if [ "$low_mem_mode" == "no" ]; then
 			eff_blocks=$parallel_block_size
+			# Scale chunk concurrency up to min(length_arr, cores/2, java_memory_mb/1024) so single-threaded
+			# GATK IndelRealigner phases overlap across chunks in 1-2 balanced waves instead of straggler waves.
+			auto_blocks=$(( cores / 2 ))
+			[ "$auto_blocks" -lt 1 ] && auto_blocks=1
+			max_mem_blocks=$(( java_memory_mb / 1024 ))
+			[ "$max_mem_blocks" -lt 1 ] && max_mem_blocks=1
+			[ "$auto_blocks" -gt "$max_mem_blocks" ] && auto_blocks=$max_mem_blocks
+			[ "$auto_blocks" -gt "$eff_blocks" ] && eff_blocks=$auto_blocks
 			[ "$eff_blocks" -gt "$length_arr" ] && eff_blocks=$length_arr
 			[ "$eff_blocks" -lt 1 ] && eff_blocks=1
+			export eff_blocks
 			eff_cores_split=$(( cores / eff_blocks ))
 			[ "$eff_cores_split" -lt 1 ] && eff_cores_split=1
 			echo -e "Cores per active split sequence: $eff_cores_split (parallel blocks: $eff_blocks, active chunks: $length_arr)"

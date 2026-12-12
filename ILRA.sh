@@ -1099,24 +1099,35 @@ if [[ "$debug" == "all" || "$debug" == "step7" || "$quality_step" == "yes" ]]; t
 			fi
 			pre_label="$(basename "$assembly" | sed -E 's/\.(fasta|fa|fna).*//')_preILRA"
 			if [ -n "$quality_step_busco_db" ]; then
+				local resolved_busco_lineage="$quality_step_busco_db"
 				busco_dl_flags=(--download_path "$dir/7.Stats/busco_results/downloads")
-				if [ -d "$quality_step_busco_db" ] && [ "$b_thr" -ge 8 ]; then
+				if [ ! -d "$resolved_busco_lineage" ] && [ "$b_thr" -ge 4 ]; then
+					busco --download "$quality_step_busco_db" --download_path "$dir/7.Stats/busco_results/downloads" &> busco_download.log || true
+					local cand_lin
+					cand_lin=$(find "$dir/7.Stats/busco_results/downloads" -maxdepth 3 -type d -name "${quality_step_busco_db}*" 2>/dev/null | head -1)
+					[ -n "$cand_lin" ] && [ -d "$cand_lin" ] && resolved_busco_lineage="$cand_lin"
+				fi
+				if [ -d "$resolved_busco_lineage" ] && [ "$b_thr" -ge 4 ]; then
 					busco_dl_flags=(--offline)
-					half_busco=$(( b_thr / 2 ))
-					\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "$dir/$name.ILRA.fasta" -o "$name" -m genome -f -c "$half_busco" \
-						--lineage_dataset "$quality_step_busco_db" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" "${busco_dl_flags[@]}" &> busco_post.log &
+					local thr_post thr_pre
+					thr_post=$(( (b_thr + 1) / 2 ))
+					thr_pre=$(( b_thr - thr_post ))
+					[ "$thr_pre" -lt 2 ] && thr_pre=2
+					\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "$dir/$name.ILRA.fasta" -o "$name" -m genome -f -c "$thr_post" \
+						--lineage_dataset "$resolved_busco_lineage" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" "${busco_dl_flags[@]}" &> busco_post.log &
 					bp1=$!
-					\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "$assembly" -o "$pre_label" -m genome -f -c "$half_busco" \
-						--lineage_dataset "$quality_step_busco_db" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" "${busco_dl_flags[@]}" &> busco_pre.log &
+					\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "$assembly" -o "$pre_label" -m genome -f -c "$thr_pre" \
+						--lineage_dataset "$resolved_busco_lineage" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" "${busco_dl_flags[@]}" &> busco_pre.log &
 					bp2=$!
 					wait "$bp1" "$bp2" || true
-					cat busco_post.log busco_pre.log > busco_log_out.txt && rm -f busco_post.log busco_pre.log
+					cat busco_download.log busco_post.log busco_pre.log > busco_log_out.txt 2>/dev/null || cat busco_post.log busco_pre.log > busco_log_out.txt
+					rm -f busco_download.log busco_post.log busco_pre.log
 				else
-					[ -d "$quality_step_busco_db" ] && busco_dl_flags=(--offline)
+					[ -d "$resolved_busco_lineage" ] && busco_dl_flags=(--offline)
 					\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "$dir/$name.ILRA.fasta" -o "$name" -m genome -f -c "$b_thr" \
-						--lineage_dataset "$quality_step_busco_db" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" "${busco_dl_flags[@]}" &> busco_log_out.txt || true
+						--lineage_dataset "$resolved_busco_lineage" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" "${busco_dl_flags[@]}" &> busco_log_out.txt || true
 					\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "$assembly" -o "$pre_label" -m genome -f -c "$b_thr" \
-						--lineage_dataset "$quality_step_busco_db" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" "${busco_dl_flags[@]}" &>> busco_log_out.txt || true
+						--lineage_dataset "$resolved_busco_lineage" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" "${busco_dl_flags[@]}" &>> busco_log_out.txt || true
 				fi
 			else
 				if [ "$top_level" = "E" ]; then
@@ -1126,12 +1137,27 @@ if [[ "$debug" == "all" || "$debug" == "step7" || "$quality_step" == "yes" ]]; t
 				else
 					auto_flag="--auto-lineage"
 				fi
-				\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "$dir/$name.ILRA.fasta" -o "$name" -m genome -f -c "$b_thr" \
-					"$auto_flag" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" --download_path "$dir/7.Stats/busco_results/downloads" &> busco_log_out.txt || true
-				\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "$assembly" -o "$pre_label" -m genome -f -c "$b_thr" \
-					"$auto_flag" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" --download_path "$dir/7.Stats/busco_results/downloads" &>> busco_log_out.txt || true
+				if [ "$b_thr" -ge 4 ]; then
+					local thr_post thr_pre
+					thr_post=$(( (b_thr + 1) / 2 ))
+					thr_pre=$(( b_thr - thr_post ))
+					[ "$thr_pre" -lt 2 ] && thr_pre=2
+					\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "$dir/$name.ILRA.fasta" -o "$name" -m genome -f -c "$thr_post" \
+						"$auto_flag" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" --download_path "$dir/7.Stats/busco_results/downloads_post" &> busco_post.log &
+					bp1=$!
+					\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "$assembly" -o "$pre_label" -m genome -f -c "$thr_pre" \
+						"$auto_flag" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" --download_path "$dir/7.Stats/busco_results/downloads_pre" &> busco_pre.log &
+					bp2=$!
+					wait "$bp1" "$bp2" || true
+					cat busco_post.log busco_pre.log > busco_log_out.txt && rm -f busco_post.log busco_pre.log
+				else
+					\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "$dir/$name.ILRA.fasta" -o "$name" -m genome -f -c "$b_thr" \
+						"$auto_flag" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" --download_path "$dir/7.Stats/busco_results/downloads" &> busco_log_out.txt || true
+					\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" busco -i "$assembly" -o "$pre_label" -m genome -f -c "$b_thr" \
+						"$auto_flag" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" --download_path "$dir/7.Stats/busco_results/downloads" &>> busco_log_out.txt || true
+				fi
 			fi
-			rm -rf "$dir/7.Stats/busco_results/downloads"
+			rm -rf "$dir/7.Stats/busco_results/downloads" "$dir/7.Stats/busco_results/downloads_post" "$dir/7.Stats/busco_results/downloads_pre"
 			busco_cogeqc_plots.R "$dir/7.Stats/busco_results" || true
 
 			if command -v blobtools >/dev/null 2>&1; then
@@ -1227,8 +1253,9 @@ plot.snail(blobdir=".", output="blobdir_results.snail.svg")
 
 	if [ "${step7_parallel:-yes}" == "yes" ] && [ "$cores" -ge 6 ]; then
 		if [ -n "$reference" ]; then
-			s7_thr_a=$(( cores * 40 / 100 )); [ "$s7_thr_a" -lt 2 ] && s7_thr_a=2
-			s7_thr_b=$(( cores * 45 / 100 )); [ "$s7_thr_b" -lt 2 ] && s7_thr_b=2
+			# Allocate 65% of threads to BUSCO (pre || post MetaEuk/HMMER bottleneck), 25% to QUAST+Tapestry, 10% to Synteny
+			s7_thr_a=$(( cores * 25 / 100 )); [ "$s7_thr_a" -lt 2 ] && s7_thr_a=2
+			s7_thr_b=$(( cores * 65 / 100 )); [ "$s7_thr_b" -lt 4 ] && s7_thr_b=4
 			s7_thr_c=$(( cores - s7_thr_a - s7_thr_b )); [ "$s7_thr_c" -lt 2 ] && s7_thr_c=2
 			echo -e "\nStep 7 parallel DAG (-S7p yes): QUAST+Tapestry=${s7_thr_a}t || BUSCO+BlobTools=${s7_thr_b}t || Synteny=${s7_thr_c}t"
 			_run_step7_quast_tapestry "$s7_thr_a" &
@@ -1239,8 +1266,8 @@ plot.snail(blobdir=".", output="blobdir_results.snail.svg")
 			_s7_pid_c=$!
 			wait "$_s7_pid_a" "$_s7_pid_b" "$_s7_pid_c" || true
 		else
-			s7_thr_a=$(( cores * 50 / 100 )); [ "$s7_thr_a" -lt 2 ] && s7_thr_a=2
-			s7_thr_b=$(( cores - s7_thr_a )); [ "$s7_thr_b" -lt 2 ] && s7_thr_b=2
+			s7_thr_a=$(( cores * 30 / 100 )); [ "$s7_thr_a" -lt 2 ] && s7_thr_a=2
+			s7_thr_b=$(( cores - s7_thr_a )); [ "$s7_thr_b" -lt 4 ] && s7_thr_b=4
 			echo -e "\nStep 7 parallel DAG (-S7p yes): QUAST+Tapestry=${s7_thr_a}t || BUSCO+BlobTools=${s7_thr_b}t"
 			_run_step7_quast_tapestry "$s7_thr_a" &
 			_s7_pid_a=$!
