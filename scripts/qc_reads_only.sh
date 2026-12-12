@@ -70,45 +70,66 @@ with open(out_tsv, "w", encoding="utf-8", newline="") as out:
 PY
 }
 
-# 1. Paired-end Illumina short reads QC (QC-only)
+# Run independent Illumina (seqkit || fastqc || fastp) and Long-Read (seqkit + distribution plot) QC branches concurrently
+_s0_pids=()
+
+# 1. Paired-end Illumina short reads QC (QC-only; 3 concurrent read-only workers sharing OS page cache)
 if [ -n "$illumina_prefix" ] && [ -f "${illumina_prefix}_1.fastq.gz" ] && [ -f "${illumina_prefix}_2.fastq.gz" ]; then
-	echo "  [Step 0] Running standalone QC on Illumina short reads (${illumina_prefix}_1/_2.fastq.gz)..."
+	echo "  [Step 0] Running standalone concurrent QC on Illumina short reads (${illumina_prefix}_1/_2.fastq.gz)..."
+	sq_ill_thr=$(( cores > 4 ? cores / 3 : 2 ))
+	[ "$sq_ill_thr" -gt 8 ] && sq_ill_thr=8
 	if command -v seqkit >/dev/null 2>&1; then
-		seqkit stats -a -T -j "$cores" "${illumina_prefix}_1.fastq.gz" "${illumina_prefix}_2.fastq.gz" > "$out_dir/0.Read_QC/illumina_seqkit_raw.tsv"
-		_augment_seqkit_tsv "$out_dir/0.Read_QC/illumina_seqkit_raw.tsv" "$out_dir/QC_and_others/tables/01_illumina_reads_qc.tsv"
+		(
+			seqkit stats -a -T -j "$sq_ill_thr" "${illumina_prefix}_1.fastq.gz" "${illumina_prefix}_2.fastq.gz" > "$out_dir/0.Read_QC/illumina_seqkit_raw.tsv"
+			_augment_seqkit_tsv "$out_dir/0.Read_QC/illumina_seqkit_raw.tsv" "$out_dir/QC_and_others/tables/01_illumina_reads_qc.tsv"
+		) &
+		_s0_pids+=("$!")
 	fi
 	if command -v fastqc >/dev/null 2>&1; then
-		fastqc --outdir "$out_dir/0.Read_QC" -q -t "$cores" "${illumina_prefix}_1.fastq.gz" "${illumina_prefix}_2.fastq.gz" || true
+		(
+			fastqc --outdir "$out_dir/0.Read_QC" -q -t 2 "${illumina_prefix}_1.fastq.gz" "${illumina_prefix}_2.fastq.gz" || true
+		) &
+		_s0_pids+=("$!")
 	fi
 	if command -v fastp >/dev/null 2>&1; then
-		fp_threads=$(( cores > 16 ? 16 : cores ))
-		fastp --in1 "${illumina_prefix}_1.fastq.gz" --in2 "${illumina_prefix}_2.fastq.gz" \
-			--disable_adapter_trimming --disable_quality_filtering --disable_length_filtering \
-			--thread "$fp_threads" \
-			--json "$out_dir/0.Read_QC/fastp_illumina_qc.json" \
-			--html "$out_dir/0.Read_QC/fastp_illumina_qc.html" &> "$out_dir/0.Read_QC/fastp_qc.log" || true
+		fp_threads=$(( cores > 4 ? (cores + 1) / 2 : cores ))
+		[ "$fp_threads" -gt 16 ] && fp_threads=16
+		(
+			fastp --in1 "${illumina_prefix}_1.fastq.gz" --in2 "${illumina_prefix}_2.fastq.gz" \
+				--disable_adapter_trimming --disable_quality_filtering --disable_length_filtering \
+				--thread "$fp_threads" \
+				--json "$out_dir/0.Read_QC/fastp_illumina_qc.json" \
+				--html "$out_dir/0.Read_QC/fastp_illumina_qc.html" &> "$out_dir/0.Read_QC/fastp_qc.log" || true
+		) &
+		_s0_pids+=("$!")
 	fi
 fi
 
-# 2. Long reads QC (corrected_reads -c and/or optional raw_long_reads -rlr; QC-only)
+# 2. Long reads QC (corrected_reads -c and/or optional raw_long_reads -rlr; QC-only, runs concurrently with Illumina QC)
 lr_files=()
 [ -n "$corr_long" ] && [ -f "$corr_long" ] && lr_files+=("$corr_long")
 [ -n "$raw_long" ]  && [ -f "$raw_long" ]  && lr_files+=("$raw_long")
 
 if [ "${#lr_files[@]}" -gt 0 ] && command -v seqkit >/dev/null 2>&1; then
-	echo "  [Step 0] Running standalone QC on long reads (${lr_files[*]})..."
-	seqkit stats -a -T -j "$cores" "${lr_files[@]}" > "$out_dir/0.Read_QC/long_reads_seqkit_raw.tsv"
-	_augment_seqkit_tsv "$out_dir/0.Read_QC/long_reads_seqkit_raw.tsv" "$out_dir/QC_and_others/tables/02_long_reads_qc.tsv"
+	echo "  [Step 0] Running standalone concurrent QC on long reads (${lr_files[*]})..."
+	sq_lr_thr=$(( cores > 4 ? cores / 3 : 2 ))
+	[ "$sq_lr_thr" -gt 8 ] && sq_lr_thr=8
+	(
+		seqkit stats -a -T -j "$sq_lr_thr" "${lr_files[@]}" > "$out_dir/0.Read_QC/long_reads_seqkit_raw.tsv" &
+		_lr_st_pid=$!
 
-	# Sample up to 200k long reads for fast length & GC distribution plots
-	primary_lr="${lr_files[0]}"
-	if [[ "$primary_lr" == *.gz ]] && command -v pigz >/dev/null 2>&1; then
-		pigz -dc -p "$cores" "$primary_lr" 2>/dev/null | seqkit fx2tab -j "$cores" -n -l -g -q 2>/dev/null | head -n 200000 | awk -F'\t' '{print $2"\t"$3"\t"$4}' > "$out_dir/0.Read_QC/long_reads_len_gc_q.tsv" || true
-	else
-		seqkit fx2tab -j "$cores" -n -l -g -q "$primary_lr" 2>/dev/null | head -n 200000 | awk -F'\t' '{print $2"\t"$3"\t"$4}' > "$out_dir/0.Read_QC/long_reads_len_gc_q.tsv" || true
-	fi
-	if [ -s "$out_dir/0.Read_QC/long_reads_len_gc_q.tsv" ] && command -v Rscript >/dev/null 2>&1; then
-		Rscript - "$out_dir/0.Read_QC/long_reads_len_gc_q.tsv" "$out_dir/QC_and_others/plots/long_reads_qc_distributions" "$(basename "$primary_lr")" <<'RSCRIPT' || true
+		# Sample up to 200k long reads for fast length & GC distribution plots concurrently with seqkit stats
+		primary_lr="${lr_files[0]}"
+		if [[ "$primary_lr" == *.gz ]] && command -v pigz >/dev/null 2>&1; then
+			pigz -dc -p "$sq_lr_thr" "$primary_lr" 2>/dev/null | seqkit fx2tab -j "$sq_lr_thr" -n -l -g -q 2>/dev/null | head -n 200000 | awk -F'\t' '{print $2"\t"$3"\t"$4}' > "$out_dir/0.Read_QC/long_reads_len_gc_q.tsv" || true
+		else
+			seqkit fx2tab -j "$sq_lr_thr" -n -l -g -q "$primary_lr" 2>/dev/null | head -n 200000 | awk -F'\t' '{print $2"\t"$3"\t"$4}' > "$out_dir/0.Read_QC/long_reads_len_gc_q.tsv" || true
+		fi
+		wait "$_lr_st_pid" || true
+		_augment_seqkit_tsv "$out_dir/0.Read_QC/long_reads_seqkit_raw.tsv" "$out_dir/QC_and_others/tables/02_long_reads_qc.tsv"
+
+		if [ -s "$out_dir/0.Read_QC/long_reads_len_gc_q.tsv" ] && command -v Rscript >/dev/null 2>&1; then
+			Rscript - "$out_dir/0.Read_QC/long_reads_len_gc_q.tsv" "$out_dir/QC_and_others/plots/long_reads_qc_distributions" "$(basename "$primary_lr")" <<'RSCRIPT' || true
 args <- commandArgs(trailingOnly = TRUE)
 df <- tryCatch(read.delim(args[1], header = FALSE, stringsAsFactors = FALSE), error = function(e) NULL)
 if (is.null(df) || nrow(df) == 0) quit(status = 0)
@@ -140,5 +161,11 @@ if (requireNamespace("ggplot2", quietly = TRUE)) {
   ggsave(paste0(args[2], ".png"), p1, width = 8, height = 4.5, dpi = 150)
 }
 RSCRIPT
-	fi
+		fi
+	) &
+	_s0_pids+=("$!")
+fi
+
+if [ "${#_s0_pids[@]}" -gt 0 ]; then
+	wait "${_s0_pids[@]}" || true
 fi

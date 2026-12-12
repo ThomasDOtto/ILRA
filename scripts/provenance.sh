@@ -55,16 +55,31 @@ record_step_time() {
 }
 
 write_provenance() {
-	local pdir="$dir/provenance" entry label cmd v f
+	local pdir="$dir/provenance"
 	mkdir -p "$pdir" 2>/dev/null || return 0
-	{
-		echo "ILRA v${ILRA_VERSION}"
-		echo "Commit: $(ilra_pipeline_commit)"
-		[ -s "$ILRA_ROOT/BUILD_REF" ] && echo "Image built from: $(cat "$ILRA_ROOT/BUILD_REF")"
-		echo "Container: $(ilra_container)"
-		echo "Host: $(hostname), $(uname -sr)"
-		echo "Report built: $(date '+%Y-%m-%d %H:%M:%S')"
-		echo ""
+	local _in_container=0
+	if [ -n "${APPTAINER_CONTAINER:-${SINGULARITY_CONTAINER:-}}" ] && [ -s "$ILRA_ROOT/.cached_tool_versions.txt" ]; then
+		_in_container=1
+	fi
+
+	# 1. Tool versions, R packages, and Python packages (instant container cache or parallel bare-metal probes)
+	if [ "$_in_container" -eq 1 ]; then
+		{
+			echo "ILRA v${ILRA_VERSION}"
+			echo "Commit: $(ilra_pipeline_commit)"
+			[ -s "$ILRA_ROOT/BUILD_REF" ] && echo "Image built from: $(cat "$ILRA_ROOT/BUILD_REF")"
+			echo "Container: $(ilra_container)"
+			echo "Host: $(hostname), $(uname -sr)"
+			echo "Report built: $(date '+%Y-%m-%d %H:%M:%S')"
+			echo ""
+			cat "$ILRA_ROOT/.cached_tool_versions.txt"
+		} > "$pdir/tool_versions.txt"
+		[ -s "$ILRA_ROOT/.cached_R_packages.txt" ] && cp -f "$ILRA_ROOT/.cached_R_packages.txt" "$pdir/R_packages.txt" || true
+		[ -s "$ILRA_ROOT/.cached_python_packages.txt" ] && cp -f "$ILRA_ROOT/.cached_python_packages.txt" "$pdir/python_packages.txt" || true
+	else
+		local _pv_tmp
+		_pv_tmp=$(mktemp -d "${TMPDIR:-/tmp}/ilra_prov.XXXXXX")
+		local _idx=0 entry label cmd
 		for entry in \
 			"blastn|blastn -version" "makeblastdb|makeblastdb -version" \
 			"bwa-mem3|bwa-mem3 version" "bwa-mem2|bwa-mem2 version" "bwa|bwa" \
@@ -79,31 +94,57 @@ write_provenance() {
 			"igv-reports|create_report --version" "ACT|act -h" \
 			"R|Rscript --version" "Python|python3 --version" "Perl|perl -v" \
 			"Sphinx|sphinx-build --version" "GNU parallel|parallel --version"; do
+			_idx=$((_idx + 1))
 			label=${entry%%|*}; cmd=${entry#*|}
 			command -v "${cmd%% *}" >/dev/null 2>&1 || continue
-			v=$(timeout 15 bash -c "$cmd" 2>&1 | grep -v '^[[:space:]]*$' | head -1)
-			printf '%-16s %s\n' "$label" "$v"
+			(
+				v=$(timeout 15 bash -c "$cmd" 2>&1 | grep -v '^[[:space:]]*$' | head -1)
+				printf '%-16s %s\n' "$label" "$v" > "$_pv_tmp/$(printf '%03d' "$_idx").txt"
+			) &
 		done
-	} > "$pdir/tool_versions.txt"
-	Rscript -e 'p <- c("ggplot2","cogeqc","reshape2","scales"); cat(R.version.string, "\n"); for (x in p) { v <- tryCatch(as.character(packageVersion(x)), error = function(e) "not installed"); cat(sprintf("%-18s %s\n", x, v)) }' > "$pdir/R_packages.txt" 2>/dev/null || true
-	python3 -m pip list --format=freeze > "$pdir/python_packages.txt" 2>/dev/null || true
-	{
-		printf 'md5\tbytes\tfile\n'
-		for f in "$assembly" "$reference" "$gff_file" "$corrected_reads" "$raw_long_reads" \
-			"${illumina_reads:+${illumina_reads}_1.fastq.gz}" "${illumina_reads:+${illumina_reads}_2.fastq.gz}"; do
-			[ -n "$f" ] && [ -f "$f" ] || continue
+		Rscript -e 'p <- c("ggplot2","cogeqc","reshape2","scales"); cat(R.version.string, "\n"); for (x in p) { v <- tryCatch(as.character(packageVersion(x)), error = function(e) "not installed"); cat(sprintf("%-18s %s\n", x, v)) }' > "$pdir/R_packages.txt" 2>/dev/null &
+		python3 -m pip list --format=freeze > "$pdir/python_packages.txt" 2>/dev/null &
+		wait
+		{
+			echo "ILRA v${ILRA_VERSION}"
+			echo "Commit: $(ilra_pipeline_commit)"
+			[ -s "$ILRA_ROOT/BUILD_REF" ] && echo "Image built from: $(cat "$ILRA_ROOT/BUILD_REF")"
+			echo "Container: $(ilra_container)"
+			echo "Host: $(hostname), $(uname -sr)"
+			echo "Report built: $(date '+%Y-%m-%d %H:%M:%S')"
+			echo ""
+			cat "$_pv_tmp"/*.txt 2>/dev/null || true
+		} > "$pdir/tool_versions.txt"
+		rm -rf "$_pv_tmp" 2>/dev/null || true
+	fi
+
+	# 2. Input checksums in parallel across distinct input files
+	local _cs_tmp _cidx=0 f
+	_cs_tmp=$(mktemp -d "${TMPDIR:-/tmp}/ilra_cs.XXXXXX")
+	for f in "$assembly" "$reference" "$gff_file" "$corrected_reads" "$raw_long_reads" \
+		"${illumina_reads:+${illumina_reads}_1.fastq.gz}" "${illumina_reads:+${illumina_reads}_2.fastq.gz}"; do
+		[ -n "$f" ] && [ -f "$f" ] || continue
+		_cidx=$((_cidx + 1))
+		(
+			local sz md
 			sz=$(stat -L -c %s "$f" 2>/dev/null || echo 0)
 			if [ "$sz" -le 536870912 ]; then
 				md=$(md5sum "$f" | cut -d' ' -f1)
 			else
 				md="skipped (>512 MB; size+mtime recorded)"
 			fi
-			printf '%s\t%s\t%s\n' "$md" "$sz" "$f"
-		done
+			printf '%s\t%s\t%s\n' "$md" "$sz" "$f" > "$_cs_tmp/$(printf '%03d' "$_cidx").tsv"
+		) &
+	done
+	wait
+	{
+		printf 'md5\tbytes\tfile\n'
+		cat "$_cs_tmp"/*.tsv 2>/dev/null || true
 		local kdb_path="$databases/$kraken2_databases"
 		[[ "$kraken2_databases" == /* ]] && kdb_path="$kraken2_databases"
 		if [ -f "$kdb_path/hash.k2d" ]; then
 			printf 'not computed (Kraken2 DB)\t%s\t%s (%s)\n' "$(stat -L -c %s "$kdb_path/hash.k2d")" "$kdb_path/hash.k2d" "$(date -r "$kdb_path/hash.k2d" '+%Y-%m-%d')"
 		fi
 	} > "$pdir/reference_checksums.tsv"
+	rm -rf "$_cs_tmp" 2>/dev/null || true
 }

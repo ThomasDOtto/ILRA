@@ -491,6 +491,31 @@ SLIM_RUNTIME
     (findknownsnps 2>&1 || true) | grep -q -- '--pileup_v2'
     /ILRA/ILRA.sh -h >/dev/null
 
+    # Pre-cache immutable container tool & package provenance manifests (<0.1s runtime provenance vs ~30s cold probes)
+    {
+        for entry in \
+            "blastn|blastn -version" "makeblastdb|makeblastdb -version" \
+            "bwa-mem3|bwa-mem3 version" "bwa-mem2|bwa-mem2 version" "bwa|bwa" \
+            "bowtie2|bowtie2 --version" "samtools|samtools --version" "bcftools|bcftools --version" "bedtools|bedtools --version" \
+            "minimap2|minimap2 --version" "winnowmap|winnowmap --version" "meryl|meryl --version" \
+            "nucmer|nucmer --version" "circlator|circlator version" "pilon|pilon --version" \
+            "k2|k2 --version" "kraken2|kraken2 --version" "taxonkit|taxonkit version" \
+            "seqkit|seqkit version" "seqtk|seqtk" "fastq-dl|fastq-dl --version" \
+            "fastp|fastp --version" "FastQC|fastqc --version" "MultiQC|multiqc --version" \
+            "QUAST|quast.py --version" "BUSCO|busco --version" "SyRI|syri --version" \
+            "plotsr|plotsr --version" "Tapestry|weave -v" "BlobTools|blobtools --version" \
+            "igv-reports|create_report --version" "ACT|act -h" \
+            "R|Rscript --version" "Python|python3 --version" "Perl|perl -v" \
+            "Sphinx|sphinx-build --version" "GNU parallel|parallel --version"; do
+            label=${entry%%|*}; cmd=${entry#*|}
+            command -v "${cmd%% *}" >/dev/null 2>&1 || continue
+            v=$(timeout 15 bash -c "$cmd" 2>&1 | grep -v '^[[:space:]]*$' | head -1 || true)
+            printf '%-16s %s\n' "$label" "$v"
+        done
+    } > /ILRA/.cached_tool_versions.txt
+    Rscript -e 'p <- c("ggplot2","cogeqc","reshape2","scales"); cat(R.version.string, "\n"); for (x in p) { v <- tryCatch(as.character(packageVersion(x)), error = function(e) "not installed"); cat(sprintf("%-18s %s\n", x, v)) }' > /ILRA/.cached_R_packages.txt 2>/dev/null || true
+    python3 -m pip list --format=freeze > /ILRA/.cached_python_packages.txt 2>/dev/null || true
+
 %environment
     export LC_ALL=en_US.UTF-8
     export LANG=en_US.UTF-8

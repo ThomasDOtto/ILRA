@@ -10,8 +10,10 @@ iternum=$6
 
 if [ "$low_spa_mode" == "yes" ]; then
 	output_folder="${ICORN2_SHM_ROOT:-/dev/shm/ilra_icorn2_$$}/ICORN2_$iternum"
+	chunk_bam_lvl="${ICORN2_COMPRESSION_LEVEL:-6}"
 else
 	output_folder=$PWD
+	chunk_bam_lvl=1
 fi
 
 [ -z "$cores" ] || [ "$cores" -lt 1 ] && cores=1
@@ -67,7 +69,7 @@ mapfile -t _target_ctgs < <(cut -f1 "$genome.fai")
 		{ print $0 }
 	'
 	samtools view -@ "$cores" "$output_folder/out.sorted.markdup.bam" "${_target_ctgs[@]}"
-} | samtools view -@ "$cores" -O "bam,level=${ICORN2_COMPRESSION_LEVEL:-6}" --write-index \
+} | samtools view -@ "$cores" -O "bam,level=${chunk_bam_lvl}" --write-index \
 	-o "$output_folder/$genome.bam##idx##$output_folder/$genome.bam.bai" -
 ln -sf "$genome.bam.bai" "$output_folder/${genome%.*}.bai"
 ln -sf "$genome.bam.bai" "$output_folder/${genome}.bai"
@@ -110,9 +112,18 @@ if (( genome_size <= maxsize )); then
 		echo -e "\nbcftools haploid caller DONE... $genome\n"
 	else
 		echo -e "\nCalling the SNP caller (GATK)... $genome\n"
-		"$JAVA7_BIN" -XX:-UseParallelGC -XX:ParallelGCThreads="$cores" -Djava.io.tmpdir="$TMPDIR" -jar "$ICORN2_HOME/GenomeAnalysisTK.jar" -T RealignerTargetCreator -I "$aln" -o "$genome.out/gatk_variants.realign.${genome%.*}.intervals" -R "$genome" -nt "$cores" &> "$genome.out/gatk.1.${genome%.*}.log_out.txt"
-		"$JAVA7_BIN" -XX:-UseParallelGC -XX:ParallelGCThreads="$cores" -Djava.io.tmpdir="$TMPDIR" -jar "$ICORN2_HOME/GenomeAnalysisTK.jar" -T IndelRealigner -I "$aln" -o "$output_folder/$genome.out/gatk.realigned.${genome%.*}.bam" -targetIntervals "$genome.out/gatk_variants.realign.${genome%.*}.intervals" -R "$genome" &> "$genome.out/gatk.2.${genome%.*}.log_out.txt"
-		"$JAVA7_BIN" -XX:-UseParallelGC -XX:ParallelGCThreads="$cores" -Djava.io.tmpdir="$TMPDIR" -jar "$ICORN2_HOME/GenomeAnalysisTK.jar" -T UnifiedGenotyper -I "$output_folder/$genome.out/gatk.realigned.${genome%.*}.bam" -pnrm POOL -o "$genome.out/gatk_variants.variants.${genome%.*}.vcf" -ploidy 1 -glm POOLBOTH -R "$genome" -nt "$cores" &> "$genome.out/gatk.3.${genome%.*}.log_out.txt"
+		gatk_jar_use="${ICORN2_GATK_JAR:-$ICORN2_HOME/GenomeAnalysisTK.jar}"
+		[ ! -f "$gatk_jar_use" ] && gatk_jar_use="$ICORN2_HOME/GenomeAnalysisTK.jar"
+		gc_thr=$(( cores > 8 ? 8 : (cores < 2 ? 2 : cores) ))
+		gatk_jvm_flags=(
+			-XX:+UseParallelGC -XX:ParallelGCThreads="$gc_thr" -XX:+TieredCompilation
+			-Djava.io.tmpdir="$TMPDIR"
+			-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=1
+			-Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=1
+		)
+		"$JAVA7_BIN" "${gatk_jvm_flags[@]}" -XX:TieredStopAtLevel=1 -jar "$gatk_jar_use" -T RealignerTargetCreator -I "$aln" -o "$genome.out/gatk_variants.realign.${genome%.*}.intervals" -R "$genome" -nt "$cores" &> "$genome.out/gatk.1.${genome%.*}.log_out.txt"
+		"$JAVA7_BIN" "${gatk_jvm_flags[@]}" -jar "$gatk_jar_use" -T IndelRealigner --bam_compression 1 -I "$aln" -o "$output_folder/$genome.out/gatk.realigned.${genome%.*}.bam" -targetIntervals "$genome.out/gatk_variants.realign.${genome%.*}.intervals" -R "$genome" &> "$genome.out/gatk.2.${genome%.*}.log_out.txt"
+		"$JAVA7_BIN" "${gatk_jvm_flags[@]}" -jar "$gatk_jar_use" -T UnifiedGenotyper -I "$output_folder/$genome.out/gatk.realigned.${genome%.*}.bam" -pnrm POOL -o "$genome.out/gatk_variants.variants.${genome%.*}.vcf" -ploidy 1 -glm POOLBOTH -R "$genome" -nt "$cores" &> "$genome.out/gatk.3.${genome%.*}.log_out.txt"
 		rm -f "$output_folder/$genome.out/gatk.realigned.${genome%.*}.bam" "$output_folder/$genome.out/gatk.realigned.${genome%.*}.bai" "$aln" "$aln.bai" "${aln%.*}.bai"
 		[ "$output_folder" != "$PWD" ] && rmdir "$output_folder/$genome.out" 2>/dev/null || true
 		echo -e "\nSNP caller DONE... $genome\n"

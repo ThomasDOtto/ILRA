@@ -49,8 +49,8 @@ echo "The contigs of file $contig will be compared on $ref using achor hits of a
 ### Running... Thanks to Mummer4 this is supossed to be faster and can be multithreaded to some extent
 echo "Comparison method (if necessary change the ABA_COMPARISON envinronmental variable) is "$ABA_COMPARISON
 if [ "$ABA_COMPARISON" = "promer" ] ; then
-	echo "Running promer... promer -l $wordSize -p $contigs $ref $contigs"
-	promer -l $wordSize -p $contigs $ref $contigs
+	echo "Running promer... promer -l $wordSize -t $cores -p $contigs $ref $contigs"
+	promer -l $wordSize -t $cores -p $contigs $ref $contigs
 elif [ "$ABA_COMPARISON" = "nucmer" ] ; then
 	echo "Running nucmer... nucmer -l $wordSize -t $cores -p $contigs $ref $contigs"
 	nucmer -l $wordSize -t $cores -p $contigs $ref $contigs
@@ -68,7 +68,7 @@ if [ "$ABA_splitContigs" == "1" ] || [ "$splitit" == "1" ] ; then
    	echo "I am going to split the contigs!\n";
 	# redo the comparison
 	if [ "$ABA_COMPARISON" = "promer" ] ; then
-		promer -p $contigs $ref $contigs
+		promer -l $wordSize -t $cores -p $contigs $ref $contigs
 	else
 		nucmer -l $wordSize -t $cores -p $contigs $ref $contigs
 	fi

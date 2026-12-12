@@ -27,9 +27,11 @@ echo -e "Current cores: $cores\n"
 
 if [ "$low_spa_mode" == "yes" ]; then
 	output_folder="${ICORN2_SHM_ROOT:-/dev/shm/ilra_icorn2_$$}"
+	s4_bam_lvl="${ICORN2_COMPRESSION_LEVEL:-6}"
 	echo -e "\nlow_space mode enabled for iCORN2: mapping intermediates placed in $output_folder..."
 else
 	output_folder=$PWD
+	s4_bam_lvl=1
 fi
 
 if [ "$low_mem_mode" == "yes" ] && [ "$cores" -gt 1 ]; then
@@ -73,7 +75,7 @@ if [ "$s4_aligner" == "bowtie2" ]; then
 		| samtools view -@ 4 -f 0x2 -u -t "$genome.fai" - \
 		| samtools fixmate -m -u -@ 4 - - \
 		| samtools sort -u -@ "$sort_cores" -m 1G -T "$output_folder/$resultname/stmp" - \
-		| samtools markdup -@ "$half_cores" -O "bam,level=${ICORN2_COMPRESSION_LEVEL:-6}" --write-index \
+		| samtools markdup -@ "$half_cores" -O "bam,level=${s4_bam_lvl}" --write-index \
 			- "$output_folder/$resultname/out.sorted.markdup.bam##idx##$output_folder/$resultname/out.sorted.markdup.bam.bai" \
 			2> "$resultname/samtools_markdup_log.out.txt"
 	return_markdup=$?
@@ -87,7 +89,7 @@ else
 		| samtools view -@ 4 -f 0x2 -F 0x900 -u -t "$genome.fai" - \
 		| samtools fixmate -m -u -@ 4 - - \
 		| samtools sort -u -@ "$sort_cores" -m 1G -T "$output_folder/$resultname/stmp" - \
-		| samtools markdup -@ "$half_cores" -O "bam,level=${ICORN2_COMPRESSION_LEVEL:-6}" --write-index \
+		| samtools markdup -@ "$half_cores" -O "bam,level=${s4_bam_lvl}" --write-index \
 			- "$output_folder/$resultname/out.sorted.markdup.bam##idx##$output_folder/$resultname/out.sorted.markdup.bam.bai" \
 			2> "$resultname/samtools_markdup_log.out.txt"
 	return_markdup=$?

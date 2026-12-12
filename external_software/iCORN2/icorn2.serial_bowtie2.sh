@@ -75,16 +75,24 @@ fi
 
 export low_mem_mode low_spa_mode
 
+ICORN2_GATK_JAR=""
+if [ -f "$ICORN2_HOME/GenomeAnalysisTK.jar" ] && [ "${POLISHER_CALLER:-gatk}" != "bcftools" ]; then
+	if [ -d /dev/shm ] && [ -w /dev/shm ]; then
+		ICORN2_GATK_JAR="/dev/shm/ilra_gatk_$$.jar"
+		cp -f "$ICORN2_HOME/GenomeAnalysisTK.jar" "$ICORN2_GATK_JAR" 2>/dev/null || ICORN2_GATK_JAR=""
+	fi
+fi
 if [ "$low_spa_mode" == "no" ]; then
 	unset ICORN2_SHM_ROOT
 	tmp_dir="$PWD/tmp_dir"
-	trap 'rm -rf "$tmp_dir" 2>/dev/null || true' EXIT INT TERM
+	trap 'rm -rf "$tmp_dir" ${ICORN2_GATK_JAR:+"$ICORN2_GATK_JAR"} 2>/dev/null || true' EXIT INT TERM
 else
 	ICORN2_SHM_ROOT="/dev/shm/ilra_icorn2_$$"
 	export ICORN2_SHM_ROOT
 	tmp_dir="$ICORN2_SHM_ROOT/tmp_dir"
-	trap 'rm -rf "$tmp_dir" "$ICORN2_SHM_ROOT" 2>/dev/null || true' EXIT INT TERM
+	trap 'rm -rf "$tmp_dir" "$ICORN2_SHM_ROOT" ${ICORN2_GATK_JAR:+"$ICORN2_GATK_JAR"} 2>/dev/null || true' EXIT INT TERM
 fi
+export ICORN2_GATK_JAR
 mkdir -p "$tmp_dir"; export TMPDIR="$tmp_dir"
 
 if [ -x "$ICORN2_HOME/fasta-splitter" ]; then
@@ -98,9 +106,9 @@ run_picard_dict() {
 	if samtools dict -o "${ref_prefix}.dict" "${ref_prefix}.fa" 2>/dev/null; then
 		return 0
 	elif [ -f "$ICORN2_HOME/picard.jar" ]; then
-		java -XX:-UseParallelGC -XX:ParallelGCThreads=2 -jar "$ICORN2_HOME/picard.jar" CreateSequenceDictionary -R "${ref_prefix}.fa" -O "${ref_prefix}.dict" -TMP_DIR "$TMPDIR"
+		java -XX:+UseParallelGC -XX:ParallelGCThreads=2 -jar "$ICORN2_HOME/picard.jar" CreateSequenceDictionary -R "${ref_prefix}.fa" -O "${ref_prefix}.dict" -TMP_DIR "$TMPDIR"
 	elif [ -n "${PICARD_JAR:-}" ] && [ -f "$PICARD_JAR" ]; then
-		java -XX:-UseParallelGC -XX:ParallelGCThreads=2 -jar "$PICARD_JAR" CreateSequenceDictionary -R "${ref_prefix}.fa" -O "${ref_prefix}.dict" -TMP_DIR "$TMPDIR"
+		java -XX:+UseParallelGC -XX:ParallelGCThreads=2 -jar "$PICARD_JAR" CreateSequenceDictionary -R "${ref_prefix}.fa" -O "${ref_prefix}.dict" -TMP_DIR "$TMPDIR"
 	else
 		picard CreateSequenceDictionary -R "${ref_prefix}.fa" -O "${ref_prefix}.dict" -TMP_DIR "$TMPDIR"
 	fi
@@ -416,7 +424,7 @@ for ((i=start; i<=end; i++)); do
 		fi
 	fi
 done
-rm -rf "$tmp_dir" ${ICORN2_SHM_ROOT:+"$ICORN2_SHM_ROOT"}
+rm -rf "$tmp_dir" ${ICORN2_SHM_ROOT:+"$ICORN2_SHM_ROOT"} ${ICORN2_GATK_JAR:+"$ICORN2_GATK_JAR"}
 echo -e "\nDONE. Global summary of corrections:"
 for f in $(find "$PWD" -name "*General.stats" | grep -v iter); do awk '/SNP|INS|DEL|HETERO|Rej.DEL|Rej.INS|Rej.SNP/ {category=$1; next} {sum[category]+=$2} END {for (k in sum) {print k, sum[k]}}' "$f"; done | awk '{sum[$1] += $2} END {for (k in sum) print "Corrected SNP-o-matic - " k, sum[k]}' | sort -k6
 echo -e "\nTo inspect a correction in Artemis, open ICORN2.<assembly>.<iter> and load its GFF file."
