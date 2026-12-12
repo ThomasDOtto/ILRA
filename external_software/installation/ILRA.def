@@ -333,7 +333,7 @@ PY_PATCHES
     # --------------------------------------------------------------------------
     # Dynamically identify and remove all build-only compilers, Qt/LLVM/Clang libraries (across any Conda version bump),
     # headless Chromium (kaleido-core + mathjax), build-time Ruby/yaggo, and duplicate polars-runtime-32.
-    mapfile -t _PRUNE_PKGS < <(/opt/conda/bin/python3 - <<'FIND_PRUNE'
+    _PRUNE_PKGS=$(/opt/conda/bin/python3 - <<'FIND_PRUNE'
 import fnmatch, glob, json
 PATTERNS = [
     "gnuplot", "qt-main", "qt6-*", "qt-*",
@@ -356,7 +356,7 @@ for p in sorted(found):
     print(p)
 FIND_PRUNE
     )
-    for pkg in "${_PRUNE_PKGS[@]}"; do
+    for pkg in $_PRUNE_PKGS; do
         [ -n "$pkg" ] && micromamba remove --force -y -n base "$pkg" >/dev/null 2>&1 || true
     done
     micromamba clean --all --yes || true
