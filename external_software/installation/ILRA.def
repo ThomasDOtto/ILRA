@@ -366,10 +366,11 @@ FIND_PRUNE
     /opt/conda/bin/python3 - <<'SLIM_RUNTIME'
 import glob, os, re, shutil, subprocess, zipfile
 
-# 1. Minimal ldd closure for /opt/bwa-mem3
+# 1. Minimal ldd closure for /opt/bwa-mem3 (normalizing ../ paths and preserving all SONAME symlinks)
 bwa3 = "/opt/bwa-mem3/bin/bwa-mem3"
 if os.path.exists(bwa3):
-    keep = {bwa3, os.path.realpath(bwa3)}
+    keep_real = {os.path.realpath(bwa3)}
+    keep_paths = {os.path.abspath(bwa3), os.path.realpath(bwa3)}
     queue = [os.path.realpath(bwa3)]
     while queue:
         cur = queue.pop()
@@ -377,29 +378,28 @@ if os.path.exists(bwa3):
         for m in re.finditer(r"=>\s+(\S+)", out):
             p = m.group(1)
             if p.startswith("/opt/bwa-mem3"):
+                np = os.path.abspath(p)
                 rp = os.path.realpath(p)
-                if p not in keep:
-                    keep.add(p)
-                if rp not in keep:
-                    keep.add(rp)
+                keep_paths.add(np)
+                if rp not in keep_real:
+                    keep_real.add(rp)
+                    keep_paths.add(rp)
                     queue.append(rp)
-                # Also keep intermediate symlinks in /opt/bwa-mem3/lib matching the soname prefix
-                base_so = os.path.basename(p)
-                sdir = os.path.dirname(p)
-                cand = os.path.join(sdir, base_so)
-                if os.path.lexists(cand):
-                    keep.add(cand)
-    for root, dirs, files in os.walk("/opt/bwa-mem3", topdown=False):
+    to_unlink = []
+    for root, dirs, files in os.walk("/opt/bwa-mem3"):
         for fn in files:
-            fp = os.path.join(root, fn)
-            if fp not in keep:
-                try:
-                    os.unlink(fp)
-                except OSError:
-                    pass
+            fp = os.path.abspath(os.path.join(root, fn))
+            if fp not in keep_paths and os.path.realpath(fp) not in keep_real:
+                to_unlink.append(fp)
+    for fp in to_unlink:
+        try:
+            os.unlink(fp)
+        except OSError:
+            pass
+    for root, dirs, files in os.walk("/opt/bwa-mem3", topdown=False):
         for dn in dirs:
-            dp = os.path.join(root, dn)
-            if os.path.islink(dp) and dp not in keep:
+            dp = os.path.abspath(os.path.join(root, dn))
+            if os.path.islink(dp) and dp not in keep_paths:
                 try:
                     os.unlink(dp)
                 except OSError:
