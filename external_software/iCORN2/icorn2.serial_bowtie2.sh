@@ -76,9 +76,14 @@ fi
 export low_mem_mode low_spa_mode
 
 if [ "$low_spa_mode" == "no" ]; then
+	unset ICORN2_SHM_ROOT
 	tmp_dir="$PWD/tmp_dir"
+	trap 'rm -rf "$tmp_dir" 2>/dev/null || true' EXIT INT TERM
 else
-	tmp_dir="/dev/shm/tmp_dir_$$"
+	ICORN2_SHM_ROOT="/dev/shm/ilra_icorn2_$$"
+	export ICORN2_SHM_ROOT
+	tmp_dir="$ICORN2_SHM_ROOT/tmp_dir"
+	trap 'rm -rf "$tmp_dir" "$ICORN2_SHM_ROOT" 2>/dev/null || true' EXIT INT TERM
 fi
 mkdir -p "$tmp_dir"; export TMPDIR="$tmp_dir"
 
@@ -385,7 +390,7 @@ for ((i=start; i<=end; i++)); do
 
 	rm -rf "${TMPDIR:?}"/*
 	if [ "$low_spa_mode" == "yes" ]; then
-		rm -rf "/dev/shm/ICORN2_$i"
+		rm -rf "${ICORN2_SHM_ROOT:-/dev/shm/ilra_icorn2_$$}/ICORN2_$i"
 		find . -name "*.dict" -delete
 	fi
 
@@ -411,7 +416,7 @@ for ((i=start; i<=end; i++)); do
 		fi
 	fi
 done
-rm -rf "$tmp_dir"
+rm -rf "$tmp_dir" ${ICORN2_SHM_ROOT:+"$ICORN2_SHM_ROOT"}
 echo -e "\nDONE. Global summary of corrections:"
 for f in $(find "$PWD" -name "*General.stats" | grep -v iter); do awk '/SNP|INS|DEL|HETERO|Rej.DEL|Rej.INS|Rej.SNP/ {category=$1; next} {sum[category]+=$2} END {for (k in sum) {print k, sum[k]}}' "$f"; done | awk '{sum[$1] += $2} END {for (k in sum) print "Corrected SNP-o-matic - " k, sum[k]}' | sort -k6
 echo -e "\nTo inspect a correction in Artemis, open ICORN2.<assembly>.<iter> and load its GFF file."

@@ -26,8 +26,8 @@ fi
 echo -e "Current cores: $cores\n"
 
 if [ "$low_spa_mode" == "yes" ]; then
-	output_folder=/dev/shm
-	echo -e "\nlow_space mode enabled for iCORN2: mapping intermediates placed in /dev/shm..."
+	output_folder="${ICORN2_SHM_ROOT:-/dev/shm/ilra_icorn2_$$}"
+	echo -e "\nlow_space mode enabled for iCORN2: mapping intermediates placed in $output_folder..."
 else
 	output_folder=$PWD
 fi

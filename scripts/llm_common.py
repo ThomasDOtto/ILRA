@@ -239,6 +239,10 @@ def mask(text, secrets):
     return text, n
 
 
+def redact(text, secrets):
+    return mask(text, secrets)[0]
+
+
 _AI_DISCLAIMER = re.compile(
     r"Provider:\s*<span[^>]*ai-summary-disclaimer-provider[^>]*>\s*"
     + re.escape(REDACT) + r"\s*</span>,\s*model:\s*",

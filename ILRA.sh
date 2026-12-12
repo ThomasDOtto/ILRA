@@ -1085,14 +1085,37 @@ if [[ "$debug" == "all" || "$debug" == "step7" || "$quality_step" == "yes" ]]; t
 		(
 			cd "$dir/7.Stats" || exit 1
 			echo -e "\nRunning BUSCO (predictor=$busco_predictor, lineage=${quality_step_busco_db:-auto}, threads=$b_thr)..."
-			local busco_help_txt busco_pred_flags=() pre_label busco_dl_flags auto_flag half_busco bp1 bp2
+			local busco_help_txt busco_pred_flags=() pre_label busco_dl_flags auto_flag half_busco bp1 bp2 aug_overlay_dir=""
 			busco_help_txt=$(busco --help 2>&1 || true)
 			if [ "$top_level" = "E" ]; then
 				case "$busco_predictor" in
 					metaeuk)
 						echo "$busco_help_txt" | grep -Eq '(^|[[:space:],])--metaeuk([[:space:],]|$)' && busco_pred_flags=(--metaeuk) ;;
 					augustus)
-						echo "$busco_help_txt" | grep -Eq '(^|[[:space:],])--augustus([[:space:],]|$)' && busco_pred_flags=(--augustus) ;;
+						echo "$busco_help_txt" | grep -Eq '(^|[[:space:],])--augustus([[:space:],]|$)' && busco_pred_flags=(--augustus)
+						local aug_src="${AUGUSTUS_CONFIG_PATH:-}" aug_bin _ai _sp
+						if [ -z "$aug_src" ] || [ ! -d "$aug_src/species" ]; then
+							aug_bin=$(command -v augustus 2>/dev/null || true)
+							[ -n "$aug_bin" ] && [ -d "$(dirname "$aug_bin")/../config/species" ] && aug_src="$(cd "$(dirname "$aug_bin")/../config" && pwd)"
+						fi
+						if [ -n "$aug_src" ] && [ -d "$aug_src/species" ]; then
+							if [ ! -w "$aug_src/species" ]; then
+								aug_overlay_dir="$dir/7.Stats/.augustus_config"
+								rm -rf "$aug_overlay_dir"
+								mkdir -p "$aug_overlay_dir/species"
+								for _ai in "$aug_src"/*; do
+									[ "$(basename "$_ai")" = "species" ] && continue
+									ln -s "$_ai" "$aug_overlay_dir/$(basename "$_ai")"
+								done
+								for _sp in "$aug_src/species"/*; do
+									ln -s "$_sp" "$aug_overlay_dir/species/$(basename "$_sp")"
+								done
+								export AUGUSTUS_CONFIG_PATH="$aug_overlay_dir"
+							else
+								export AUGUSTUS_CONFIG_PATH="$aug_src"
+							fi
+						fi
+						;;
 					miniprot)
 						echo "$busco_help_txt" | grep -Eq '(^|[[:space:],])--miniprot([[:space:],]|$)' && busco_pred_flags=(--miniprot) ;;
 				esac
@@ -1157,7 +1180,7 @@ if [[ "$debug" == "all" || "$debug" == "step7" || "$quality_step" == "yes" ]]; t
 						"$auto_flag" "${busco_pred_flags[@]}" --tar --out_path "$dir/7.Stats/busco_results" --download_path "$dir/7.Stats/busco_results/downloads" &>> busco_log_out.txt || true
 				fi
 			fi
-			rm -rf "$dir/7.Stats/busco_results/downloads" "$dir/7.Stats/busco_results/downloads_post" "$dir/7.Stats/busco_results/downloads_pre"
+			rm -rf "$dir/7.Stats/busco_results/downloads" "$dir/7.Stats/busco_results/downloads_post" "$dir/7.Stats/busco_results/downloads_pre" ${aug_overlay_dir:+"$aug_overlay_dir"}
 			busco_cogeqc_plots.R "$dir/7.Stats/busco_results" || true
 
 			if command -v blobtools >/dev/null 2>&1; then

@@ -480,6 +480,7 @@ SLIM_RUNTIME
     bcftools --version >/dev/null
     k2 --version >/dev/null
     busco --version >/dev/null
+    augustus --version >/dev/null
     quast.py --version >/dev/null
     circlator version >/dev/null
     spades.py --version >/dev/null
@@ -497,6 +498,7 @@ SLIM_RUNTIME
     export R_LIBS_USER="-"
     export R_LIBS=""
     export ICORN2_JAVA7="/opt/jdk7/bin/java"
+    export AUGUSTUS_CONFIG_PATH="/opt/conda/config"
     export PERL5LIB="/ILRA/external_software/ABACAS2:/ILRA/external_software/iCORN2"
     export PATH="/ILRA:/ILRA/bin:/ILRA/scripts:/ILRA/external_software:/ILRA/external_software/ABACAS2:/ILRA/external_software/iCORN2:/opt/conda/bin:/usr/local/bin:/usr/bin:/bin"
 

@@ -70,8 +70,8 @@ def ask_ai_slide(endpoint, model, api_key, ctx_win, prompt, raw_tsv):
     ]
     try:
         ans, usage = llm_common.chat_completion(endpoint, model, api_key, msgs, timeout=180)
-        secrets = [endpoint, api_key]
-        ans = llm_common.redact(ans or "", secrets)
+        secrets = llm_common.secret_values(endpoint=endpoint, api_key=api_key)
+        ans, _ = llm_common.mask(ans or "", secrets)
         return ans, usage
     except Exception as exc:
         print(f"[ILRA QC PDF AI] Warning: {exc}", flush=True)

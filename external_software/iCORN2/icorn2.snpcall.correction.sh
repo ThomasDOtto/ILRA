@@ -9,7 +9,7 @@ outname=$5
 iternum=$6
 
 if [ "$low_spa_mode" == "yes" ]; then
-	output_folder=/dev/shm/ICORN2_$iternum
+	output_folder="${ICORN2_SHM_ROOT:-/dev/shm/ilra_icorn2_$$}/ICORN2_$iternum"
 else
 	output_folder=$PWD
 fi
@@ -98,21 +98,23 @@ polisher_caller=${POLISHER_CALLER:-gatk}
 
 if (( genome_size <= maxsize )); then
 	echo -e "\n\nCorrecting $genome with iCORN2 (caller=$polisher_caller)...\n\n"
-	mkdir -p "$genome.out"
+	mkdir -p "$genome.out" "$output_folder/$genome.out"
 	if [ "$polisher_caller" == "bcftools" ]; then
 		echo -e "\nCalling C/htslib haploid variant caller (bcftools --ploidy 1)... $genome\n"
 		bcftools mpileup --threads "$cores" -d 250 -q 20 -Q 20 -Ou -f "$genome" "$aln" 2> "$genome.out/bcftools.1.${genome%.*}.log_out.txt" \
 			| bcftools call --threads "$cores" --ploidy 1 -mv -Ou 2> "$genome.out/bcftools.2.${genome%.*}.log_out.txt" \
 			| bcftools norm --threads "$cores" -f "$genome" -m -any -Ov 2> "$genome.out/bcftools.3.${genome%.*}.log_out.txt" \
 			> "$genome.out/gatk_variants.variants.${genome%.*}.vcf"
-		rm -f "$aln" "${aln%.*}.bai"
+		rm -f "$aln" "$aln.bai" "${aln%.*}.bai"
+		[ "$output_folder" != "$PWD" ] && rmdir "$output_folder/$genome.out" 2>/dev/null || true
 		echo -e "\nbcftools haploid caller DONE... $genome\n"
 	else
 		echo -e "\nCalling the SNP caller (GATK)... $genome\n"
 		"$JAVA7_BIN" -XX:-UseParallelGC -XX:ParallelGCThreads="$cores" -Djava.io.tmpdir="$TMPDIR" -jar "$ICORN2_HOME/GenomeAnalysisTK.jar" -T RealignerTargetCreator -I "$aln" -o "$genome.out/gatk_variants.realign.${genome%.*}.intervals" -R "$genome" -nt "$cores" &> "$genome.out/gatk.1.${genome%.*}.log_out.txt"
 		"$JAVA7_BIN" -XX:-UseParallelGC -XX:ParallelGCThreads="$cores" -Djava.io.tmpdir="$TMPDIR" -jar "$ICORN2_HOME/GenomeAnalysisTK.jar" -T IndelRealigner -I "$aln" -o "$output_folder/$genome.out/gatk.realigned.${genome%.*}.bam" -targetIntervals "$genome.out/gatk_variants.realign.${genome%.*}.intervals" -R "$genome" &> "$genome.out/gatk.2.${genome%.*}.log_out.txt"
 		"$JAVA7_BIN" -XX:-UseParallelGC -XX:ParallelGCThreads="$cores" -Djava.io.tmpdir="$TMPDIR" -jar "$ICORN2_HOME/GenomeAnalysisTK.jar" -T UnifiedGenotyper -I "$output_folder/$genome.out/gatk.realigned.${genome%.*}.bam" -pnrm POOL -o "$genome.out/gatk_variants.variants.${genome%.*}.vcf" -ploidy 1 -glm POOLBOTH -R "$genome" -nt "$cores" &> "$genome.out/gatk.3.${genome%.*}.log_out.txt"
-		rm -f "$output_folder/$genome.out/gatk.realigned.${genome%.*}.bam" "$output_folder/$genome.out/gatk.realigned.${genome%.*}.bai" "$aln" "${aln%.*}.bai"
+		rm -f "$output_folder/$genome.out/gatk.realigned.${genome%.*}.bam" "$output_folder/$genome.out/gatk.realigned.${genome%.*}.bai" "$aln" "$aln.bai" "${aln%.*}.bai"
+		[ "$output_folder" != "$PWD" ] && rmdir "$output_folder/$genome.out" 2>/dev/null || true
 		echo -e "\nSNP caller DONE... $genome\n"
 	fi
 
@@ -138,7 +140,7 @@ else
 	[ "$xms_pil_mb" -lt 128 ] && xms_pil_mb=128
 	export _JAVA_OPTIONS="-Xms${xms_pil_mb}m -Xmx${xmx_pil_mb}m"
 	pilon --genome "$genome" --frags "$aln" --threads "$cores" --output "${genome}_pilon.fa.$(( iternum + 1 )).tmp" --fix "${PILON_FIX:-bases}" --outdir "$PWD" &>> "${genome}_pilon_log_out.txt"
-	rm -f "$aln" "${aln%.*}.bai"
+	rm -f "$aln" "$aln.bai" "${aln%.*}.bai"
 fi
 xms_full_mb=$(( java_memory_mb / 4 ))
 [ "$xms_full_mb" -gt 4096 ] && xms_full_mb=4096
