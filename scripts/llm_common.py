@@ -46,6 +46,17 @@ def log(msg, file=sys.stderr):
     print(f"[{ts}] {msg}", file=file, flush=True)
 
 
+_THINK_RE = re.compile(r"<think>.*?</think>\s*", re.DOTALL | re.IGNORECASE)
+
+
+def strip_think(text):
+    """Strip <think>...</think> reasoning traces emitted by local reasoning models."""
+    if not text:
+        return ""
+    cleaned = _THINK_RE.sub("", text).strip()
+    return cleaned if cleaned else text.strip()
+
+
 def max_answer_chars():
     try:
         return int(os.environ.get("LLM_MAX_ANSWER_CHARS") or 4000)
@@ -181,7 +192,8 @@ def _chat_completion(endpoint, model, api_key, messages, timeout, sampling):
                 dur = time.time() - t0
                 usage = dict(body.get("usage") or {})
                 usage["duration_s"] = dur
-                text = (body.get("choices") or [{}])[0].get("message", {}).get("content") or ""
+                raw_text = (body.get("choices") or [{}])[0].get("message", {}).get("content") or ""
+                text = strip_think(raw_text)
                 return text, usage
             except (socket.timeout, TimeoutError) as exc:
                 last_exc = LLMTimeout(f"no response within {timeout}s (attempt {attempt + 1}/{max_attempts})")
@@ -221,7 +233,7 @@ def secret_values(endpoint=None, api_key=None):
             vals.add(m.group(1))
             host = m.group(1).rsplit("@", 1)[-1]
             host = host[1:].split("]", 1)[0] if host.startswith("[") else host.rsplit(":", 1)[0]
-            if len(host) >= 8 or (len(host) >= 4 and not host.isalnum()):
+            if len(host) >= 4 and host.lower() not in ("localhost", "http", "https"):
                 vals.add(host)
     for v in list(vals):
         for enc in (urllib.parse.quote(v, safe=""), urllib.parse.quote_plus(v)):
@@ -275,14 +287,27 @@ def redact_outputs(out_dir, endpoint=None, api_key=None):
     secrets = secret_values(endpoint=endpoint, api_key=api_key)
     if not secrets or not os.path.isdir(out_dir):
         return
-    exts = (".html", ".htm", ".json", ".txt", ".tsv", ".csv", ".log", ".yaml", ".yml", ".md")
+    sys.stdout.flush()
+    sys.stderr.flush()
+    exts = (".html", ".htm", ".json", ".txt", ".tsv", ".csv", ".log", ".yaml", ".yml", ".md", ".rst")
+    deferred_logs = []
     files_hit = total = 0
     for root, _dirs, files in os.walk(out_dir):
         for fn in files:
-            if fn.lower().endswith(exts):
-                n = scrub_file(os.path.join(root, fn), secrets)
-                if n:
-                    files_hit += 1
-                    total += n
+            low = fn.lower()
+            if not low.endswith(exts):
+                continue
+            fp = os.path.join(root, fn)
+            if low.endswith(".log") or "log_out" in low:
+                deferred_logs.append(fp)
+                continue
+            n = scrub_file(fp, secrets)
+            if n:
+                files_hit += 1
+                total += n
     if total:
         log(f"[redact] Scrubbed {total} sensitive endpoint/key occurrence(s) across {files_hit} file(s).", file=sys.stdout)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    for fp in deferred_logs:
+        scrub_file(fp, secrets)

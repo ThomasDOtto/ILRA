@@ -25,14 +25,20 @@ fi
 echo "1. Creating unified ILRA_env from external_software/ILRA/ILRA_env.yml..."
 if [ "$CONDA_CMD" = "micromamba" ]; then
 	micromamba create -y -p "$ENV_PREFIX" -f "$EXTERNAL_SOFTWARE_DIR/ILRA/ILRA_env.yml"
-	micromamba create -y -p "$BWA3_PREFIX" -c conda-forge -c bioconda "bwa-mem3>=0.18.0"
+	micromamba create -y -p "$BWA3_PREFIX" -c conda-forge -c bioconda \
+		"bwa-mem3>=0.18.0" "samtools>=1.25" "bcftools>=1.25" "htslib>=1.25" "blast>=2.17.0"
 	micromamba clean --all --yes || true
 else
 	"$CONDA_CMD" env create -y --prefix "$ENV_PREFIX" --file "$EXTERNAL_SOFTWARE_DIR/ILRA/ILRA_env.yml"
-	"$CONDA_CMD" create -y --prefix "$BWA3_PREFIX" -c conda-forge -c bioconda "bwa-mem3>=0.18.0"
+	"$CONDA_CMD" create -y --prefix "$BWA3_PREFIX" -c conda-forge -c bioconda \
+		"bwa-mem3>=0.18.0" "samtools>=1.25" "bcftools>=1.25" "htslib>=1.25" "blast>=2.17.0"
 	"$CONDA_CMD" clean -afyq || true
 fi
-ln -sf "$BWA3_PREFIX/bin/bwa-mem3" "$ENV_PREFIX/bin/bwa-mem3"
+for _ub in bwa-mem3 samtools bcftools bgzip tabix htsfile \
+	blastn makeblastdb tblastx tblastn blastp blastx blastdbcmd \
+	rpsblast rpstblastn makeprofiledb windowmasker dustmasker segmasker convert2blastmask blast_formatter; do
+	[ -e "$BWA3_PREFIX/bin/$_ub" ] && ln -sf "$BWA3_PREFIX/bin/$_ub" "$ENV_PREFIX/bin/$_ub"
+done
 
 export PATH="$ENV_PREFIX/bin:$PATH"
 export PYTHONNOUSERSITE=1

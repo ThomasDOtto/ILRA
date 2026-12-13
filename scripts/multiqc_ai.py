@@ -27,7 +27,9 @@ DEF_SYS_PROMPT = "\n".join([
     "You are given tabular MultiQC data for one report section (FastQC, fastp, Bowtie2, Kraken2, QUAST, or BUSCO).",
     "Produce 1-2 concise bullet points summarising the key metrics and any quality concerns for assembly polishing or completeness.",
     "If metrics look healthy, state so concisely in one bullet.",
-    "Use markdown without headings. Always respond in English.",
+    "Use markdown without headings. Highlight severity with directives like :span[39.2%]{.text-red}, .text-orange, .text-yellow, .text-green.",
+    "Highlight sample names with :sample[name]{.text-red} etc. Use 4 spaces to indent nested lists.",
+    "Always respond in English.",
 ])
 
 AI_TIMEOUT_MSG = "ai_insights timeout. Please try again"
@@ -115,10 +117,25 @@ def timeout_box():
     return f'<div class="text-muted" style="font-size:.9em;padding:6px 0;">\U0001f916 {AI_TIMEOUT_MSG}</div>'
 
 
+def style_directives(txt):
+    txt = re.sub(r"\*\*(.*?)\*\*", r"<strong>\1</strong>", txt)
+    txt = re.sub(r"__(.*?)__", r"<strong>\1</strong>", txt)
+    txt = re.sub(r"(?<!\*)\*(?!\*)(.*?)(?<!\*)\*(?!\*)", r"<em>\1</em>", txt)
+    txt = re.sub(r"`([^`]+)`", r"<code>\1</code>", txt)
+    for sev in ("red", "orange", "yellow", "green"):
+        txt = re.sub(rf":span\[([^\]]*)\]\{{\.text-{sev}\}}", rf'<span class="text-{sev}">\1</span>', txt)
+        txt = re.sub(
+            rf":sample\[([^\]]*)\]\{{\.text-{sev}\}}",
+            rf'<span class="text-{sev}" style="font-weight:600;font-style:italic;">\1</span>',
+            txt,
+        )
+    txt = re.sub(r":span\[([^\]]*)\]\{[^}]*\}", r"\1", txt)
+    txt = re.sub(r":sample\[([^\]]*)\]\{[^}]*\}", r'<span style="font-weight:600;font-style:italic;">\1</span>', txt)
+    return txt
+
+
 def md_to_html(txt):
-    esc = html_mod.escape(txt, quote=True)
-    esc = re.sub(r"\*\*(.*?)\*\*", r"<strong>\1</strong>", esc)
-    esc = re.sub(r"`([^`]+)`", r"<code>\1</code>", esc)
+    esc = style_directives(html_mod.escape(txt, quote=False))
     out, depth = [], 0
     for line in esc.split("\n"):
         indent = len(line) - len(line.lstrip())
@@ -158,28 +175,70 @@ def data_file_for_section(data_dir, sec_id):
         files = [f for f in os.listdir(data_dir) if f.lower().endswith(".txt")]
     except OSError:
         return None
-    variants = {sec_id, sec_id.replace("-", "_"), sec_id.replace("_", "-")}
-    for v in sorted(variants):
-        e = re.escape(v)
-        for pat in (rf"{e}[-_]plot.*\.txt$", rf"{e}[-_]table\.txt$", rf"{e}\.txt$"):
-            rx = re.compile(pat, re.IGNORECASE)
+
+    def first_match(patterns):
+        for pat in patterns:
+            rx = re.compile(pat + r"$", re.IGNORECASE)
             hits = sorted(f for f in files if rx.match(f))
             if hits:
                 return os.path.join(data_dir, hits[0])
-    toks = [t for t in re.split(r"[-_]", sec_id.lower()) if t and t != "section" and not t.isdigit()]
-    if not toks:
         return None
-    module = toks[0]
+
+    variants = set()
+    for base in (sec_id, sec_id.replace("-", "_"), sec_id.replace("_", "-")):
+        variants.add(base)
+        variants.add(base[:-1] if base.endswith("s") else base + "s")
+    precise = []
+    for v in sorted(variants):
+        e = re.escape(v)
+        precise += [rf"{e}[-_]plot.*\.txt", rf"{e}[-_]table\.txt", rf"{e}.*-heatmap\.txt", rf"{e}\.txt"]
+    hit = first_match(precise)
+    if hit:
+        return hit
+
+    key_descriptors = ["length", "duplication", "adapter", "overrepresented", "gc"]
+    sec_low = sec_id.lower()
+    required_terms = [d for d in key_descriptors if d in sec_low]
+    if "n_content" in sec_low or "per_base_n" in sec_low:
+        required_terms.append("n_content")
+
+    skip = (
+        "multiqc_citations",
+        "multiqc_sources",
+        "multiqc_software_versions",
+        "multiqc_data_sources",
+        "section_mappings",
+        "section_prompts",
+        "llms-full",
+        "multiqc_general_stats",
+    )
+    toks = [t for t in re.split(r"[-_]", sec_low) if t and t != "section" and not t.isdigit()]
+    module = toks[0] if toks else ""
+    if not toks or module == "multiqc":
+        return None
+
+    need = 2 if len(toks) >= 2 else 1
     best = None
     for f in files:
         low = f.lower()
-        if module not in low or "multiqc_sources" in low or "multiqc_citations" in low:
+        if module not in low or low.rsplit(".", 1)[0] in skip:
+            continue
+        if any(req not in low for req in required_terms):
             continue
         n = sum(1 for t in toks if t in low)
-        if n >= min(2, len(toks)):
-            key = (n, -len(low))
-            if best is None or key > best[0]:
-                best = (key, f)
+        if n < need:
+            continue
+        if re.search(r"(plot|heatmap)", low):
+            kind = 3
+        elif "table" in low:
+            kind = 2
+        elif low.startswith("multiqc_" + module):
+            kind = 1
+        else:
+            kind = 0
+        key = (n, kind, -len(low))
+        if best is None or key > best[0]:
+            best = (key, f)
     return os.path.join(data_dir, best[1]) if best else None
 
 
@@ -216,7 +275,26 @@ def per_section(cfg, out_dir):
         return
     with open(html_path, encoding="utf-8", errors="surrogateescape", newline="") as fh:
         html = fh.read()
+    sev_css = (
+        '<style id="ilra-ai-sev">.text-red{color:#b91c1c;font-weight:600}'
+        '.text-orange{color:#c2410c;font-weight:600}'
+        '.text-yellow{color:#854d0e;font-weight:600}'
+        '.text-green{color:#15803d;font-weight:600}</style>'
+    )
+    if 'id="ilra-ai-sev"' not in html and "</head>" in html:
+        html = html.replace("</head>", sev_css + "\n</head>", 1)
     sec_ids = discover_sections(html)
+    if os.path.isdir(data_dir):
+        mappings_log = ["Section ID -> Matched Data File Mappings:", "=" * 60]
+        for sec_id in sorted(sec_ids):
+            f = data_file_for_section(data_dir, sec_id)
+            status = os.path.basename(f) if f else "SKIPPED (no matching data file)"
+            mappings_log.append(f"  - {sec_id:<45} -> {status}")
+        try:
+            with open(os.path.join(data_dir, "section_mappings.txt"), "w", encoding="utf-8") as mfh:
+                mfh.write("\n".join(mappings_log) + "\n")
+        except OSError:
+            pass
     timed_out = False
     for sec_id in sorted(sec_ids):
         f = data_file_for_section(data_dir, sec_id)

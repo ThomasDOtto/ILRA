@@ -1480,6 +1480,10 @@ if [[ "$quality_step" == "yes" ]] && [ -x "$CURRENT_DIR_SCRIPTS/sphinx_report.sh
 	"$CURRENT_DIR_SCRIPTS/sphinx_report.sh" "$dir" "$name" "$tidy_report_files" &> "$dir/QC_and_others/sphinx_report_log_out.txt" || true
 fi
 
+if [ -n "${LLM_ENDPOINT:-}" ]; then
+	python3 -c 'import os,sys; sys.path.insert(0,sys.argv[1]); import llm_common; llm_common.redact_outputs(sys.argv[2], os.environ.get("LLM_ENDPOINT"), os.environ.get("LLM_API_KEY"))' "$CURRENT_DIR_SCRIPTS" "$dir" || true
+fi
+
 #### Tidying Alignment & Temporary Files (BAM -> CRAM, pigz FASTAs at -$compression_level, Relink Report)
 if [ "$tidy_tmp_files" == "yes" ]; then
 	echo -e "\nTidying output storage (BAM -> CRAM, pigz level -$compression_level on intermediate FASTA/FASTQ/VCF files)..."

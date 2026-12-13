@@ -54,49 +54,51 @@ dependencies:
   - python=3.11
   - pip
   - setuptools<81
+  - six
   - pyyaml
   - jq
   - yq
   - sphinx>=7.2,<9.0
-  - multiqc>=1.25
+  - multiqc>=1.35
   - matplotlib-base>=3.8
   - pypdf>=4.0
   - assembly-stats>=1.0.1
-  - blast>=2.15
+  - blast>=2.16
   - bwa-mem2>=2.2.1
-  - bowtie2>=2.5.4
+  - bowtie2>=2.5.5
   - bwa>=0.7.18
   - samtools>=1.21
   - bcftools>=1.21
   - htslib>=1.21
   - bedtools>=2.31.1
-  - minimap2>=2.28
+  - minimap2>=2.31
   - meryl>=1.4.1
   - winnowmap>=2.03
-  - mummer4>=4.0.0rc1
-  - seqkit>=2.8.2
+  - mummer4>=4.0.1
+  - seqkit>=2.14.0
   - seqtk>=1.4
-  - fastp>=0.23.4
-  - fastqc>=0.12.1
-  - fastq-dl>=2.0.4
+  - fastp>=1.4.0
+  - fastqc>=0.13.0
+  - fastq-dl>=4.0.1
   - pyfastaq>=3.17.0
   - fasta-splitter>=0.2.6
   - circlator>=1.5.5
-  - canu>=2.2
-  - spades>=3.15.5,<4.0
+  - canu>=2.3
+  - spades>=4.3.0
   - prodigal>=2.6.3
   - pilon>=1.24
-  - kraken2>=2.17.1
+  - kraken2>=2.17.2
   - krakentools>=1.2
-  - recentrifuge>=1.14
-  - taxonkit>=0.18.0
-  - busco>=5.7.1,<6.0
+  - recentrifuge>=1.16.1
+  - taxonkit>=0.20.0
+  - busco>=6.1.0
   - metaeuk>=6.a5d39d9
+  - miniprot>=0.18
   - augustus>=3.5.0
   - quast>=5.3.0
-  - syri>=1.7.0
-  - plotsr>=1.1.1
-  - tapestry>=1.0.0
+  - syri>=1.8.0
+  - plotsr>=1.2.0
+  - tapestry>=1.0.1
   - artemis>=18.2.0
   - r-base>=4.3
   - r-ggplot2
@@ -112,9 +114,10 @@ dependencies:
 ENVYAML
 
     micromamba install -y -n base -f "$TMPDIR/ilra_v2_env.yml"
-    # Install bwa-mem3>=0.18.0 into an isolated prefix (links its own htslib>=1.25 via RPATH)
-    micromamba create -y -p /opt/bwa-mem3 -c conda-forge -c bioconda "bwa-mem3>=0.18.0"
-    ln -sf /opt/bwa-mem3/bin/bwa-mem3 /usr/local/bin/bwa-mem3
+    # Install bwa-mem3>=0.18.0, samtools>=1.25, bcftools>=1.25, htslib>=1.25, and blast>=2.17.0 into an isolated prefix
+    # (bypasses augustus/pysam libhts<1.24 and quast blast<2.17 conda pins in /opt/conda while avoiding duplicate BLAST packages)
+    micromamba create -y -p /opt/bwa-mem3 -c conda-forge -c bioconda \
+        "bwa-mem3>=0.18.0" "samtools>=1.25" "bcftools>=1.25" "htslib>=1.25" "blast>=2.17.0"
     export PATH="/opt/conda/bin:$PATH"
 
     # Install igv-reports and lightweight headless BlobToolKit (native Rust blobtk renderer, without Selenium/WebDriver bloat)
@@ -345,6 +348,7 @@ PATTERNS = [
     "kernel-headers*", "sysroot_linux*",
     "polars-runtime-32", "kaleido-core", "python-kaleido", "mathjax",
     "yaggo", "ruby",
+    "blast", "entrez-direct", "ncbi-vdb", "samtools", "bcftools",
 ]
 found = set()
 for jf in glob.glob("/opt/conda/conda-meta/*.json"):
@@ -361,17 +365,39 @@ FIND_PRUNE
     done
     micromamba clean --all --yes || true
 
-    # Trim /opt/bwa-mem3 to the exact runtime binary + ldd shared-library closure (~127 MB -> ~38 MB)
+    # Symlink upgraded HTSlib 1.25 & BLAST+ 2.17.0 binaries from /opt/bwa-mem3 into /opt/conda/bin and /usr/local/bin
+    for _ub in bwa-mem3 samtools bcftools bgzip tabix htsfile \
+        blastn makeblastdb tblastx tblastn blastp blastx blastdbcmd \
+        rpsblast rpstblastn makeprofiledb windowmasker dustmasker segmasker convert2blastmask blast_formatter; do
+        if [ -e "/opt/bwa-mem3/bin/$_ub" ]; then
+            ln -sf "/opt/bwa-mem3/bin/$_ub" "/opt/conda/bin/$_ub"
+            ln -sf "/opt/bwa-mem3/bin/$_ub" "/usr/local/bin/$_ub"
+        fi
+    done
+
+    # Trim /opt/bwa-mem3 to the exact runtime binaries + bcftools plugins + ldd shared-library closure
     # and deduplicate Sanger Artemis shaded JARs + BBMap taxonomy tree + unused QUAST GlimmerHMM/Circos assets
     /opt/conda/bin/python3 - <<'SLIM_RUNTIME'
 import glob, os, re, shutil, subprocess, zipfile
 
-# 1. Minimal ldd closure for /opt/bwa-mem3 (normalizing ../ paths and preserving all SONAME symlinks)
-bwa3 = "/opt/bwa-mem3/bin/bwa-mem3"
-if os.path.exists(bwa3):
-    keep_real = {os.path.realpath(bwa3)}
-    keep_paths = {os.path.abspath(bwa3), os.path.realpath(bwa3)}
-    queue = [os.path.realpath(bwa3)]
+# 1. Minimal ldd closure for /opt/bwa-mem3 (normalizing ../ paths and preserving all SONAME symlinks & bcftools plugins)
+bwa3_bins = [
+    f"/opt/bwa-mem3/bin/{b}"
+    for b in (
+        "bwa-mem3", "samtools", "bcftools", "bgzip", "tabix", "htsfile",
+        "blastn", "makeblastdb", "tblastx", "tblastn", "blastp", "blastx",
+        "blastdbcmd", "rpsblast", "rpstblastn", "makeprofiledb",
+        "windowmasker", "dustmasker", "segmasker", "convert2blastmask", "blast_formatter",
+    )
+    if os.path.exists(f"/opt/bwa-mem3/bin/{b}")
+] + glob.glob("/opt/bwa-mem3/libexec/bcftools/*.so")
+if bwa3_bins:
+    keep_real = {os.path.realpath(s) for s in bwa3_bins}
+    keep_paths = set()
+    for s in bwa3_bins:
+        keep_paths.add(os.path.abspath(s))
+        keep_paths.add(os.path.realpath(s))
+    queue = list(keep_real)
     while queue:
         cur = queue.pop()
         out = subprocess.check_output(["ldd", cur], text=True, stderr=subprocess.DEVNULL)
@@ -455,7 +481,7 @@ SLIM_RUNTIME
     # Strip debug/unneeded symbol tables from C/C++ shared libraries and heavy C++ aligner/BLAST/SPAdes binaries
     find /opt/conda/lib /opt/bwa-mem3/lib -type f -name '*.so*' \
         ! -name '*_polars*' ! -name '*_blobtk*' -exec strip --strip-unneeded {} + 2>/dev/null || true
-    for _bin in /opt/conda/bin/spades-* /opt/conda/bin/bowtie2-* /opt/conda/bin/blast* /opt/conda/bin/rps* /opt/conda/bin/tblast* /opt/bwa-mem3/bin/bwa-mem3; do
+    for _bin in /opt/conda/bin/spades-* /opt/conda/bin/bowtie2-* /opt/bwa-mem3/bin/* /opt/bwa-mem3/libexec/bcftools/*.so; do
         [ -f "$_bin" ] && [ ! -L "$_bin" ] && strip --strip-unneeded "$_bin" 2>/dev/null || true
     done
 
@@ -472,18 +498,19 @@ SLIM_RUNTIME
     Rscript -e 'library(ggplot2); library(scales); library(reshape2); library(writexl); library(data.table)'
     python3 -c 'import yaml, pypdf, multiqc, sphinx, igv_reports, polars, blobtools, plotly; from blobtk import plot'
     multiqc --version >/dev/null
-    blastn -version >/dev/null
+    blastn -version | head -1 | grep -q '2\.17'
     (bwa-mem3 2>&1 || true) | grep -qi 'Usage'
     bowtie2 --version >/dev/null
-    samtools --version >/dev/null
+    samtools --version | head -1 | grep -q '1\.25'
     printf '>c1\nACGT\n' | samtools dict - >/dev/null
-    bcftools --version >/dev/null
+    bcftools --version | head -1 | grep -q '1\.25'
     k2 --version >/dev/null
-    busco --version >/dev/null
+    rcf --version >/dev/null
+    busco --version | grep -q '6\.1'
     augustus --version >/dev/null
     quast.py --version >/dev/null
     circlator version >/dev/null
-    spades.py --version >/dev/null
+    spades.py --version | grep -q '4\.3'
     canu -version >/dev/null
     gnuplot --version >/dev/null
     /opt/jdk7/bin/java -version >/dev/null 2>&1
@@ -498,8 +525,8 @@ SLIM_RUNTIME
             "bwa-mem3|bwa-mem3 version" "bwa-mem2|bwa-mem2 version" "bwa|bwa" \
             "bowtie2|bowtie2 --version" "samtools|samtools --version" "bcftools|bcftools --version" "bedtools|bedtools --version" \
             "minimap2|minimap2 --version" "winnowmap|winnowmap --version" "meryl|meryl --version" \
-            "nucmer|nucmer --version" "circlator|circlator version" "pilon|pilon --version" \
-            "k2|k2 --version" "kraken2|kraken2 --version" "taxonkit|taxonkit version" \
+            "nucmer|nucmer --version" "circlator|circlator version" "SPAdes|spades.py --version" "canu|canu -version" "pilon|pilon --version" \
+            "k2|k2 --version" "kraken2|kraken2 --version" "Recentrifuge|rcf --version" "taxonkit|taxonkit version" \
             "seqkit|seqkit version" "seqtk|seqtk" "fastq-dl|fastq-dl --version" \
             "fastp|fastp --version" "FastQC|fastqc --version" "MultiQC|multiqc --version" \
             "QUAST|quast.py --version" "BUSCO|busco --version" "SyRI|syri --version" \
@@ -509,7 +536,7 @@ SLIM_RUNTIME
             "Sphinx|sphinx-build --version" "GNU parallel|parallel --version"; do
             label=${entry%%|*}; cmd=${entry#*|}
             command -v "${cmd%% *}" >/dev/null 2>&1 || continue
-            v=$(timeout 15 bash -c "$cmd" 2>&1 | grep -v '^[[:space:]]*$' | head -1 || true)
+            v=$(PYTHONWARNINGS=ignore timeout 15 bash -c "$cmd" 2>&1 | grep -vE '^[[:space:]]*$|UserWarning:|from pkg_resources' | head -1 || true)
             printf '%-16s %s\n' "$label" "$v"
         done
     } > /ILRA/.cached_tool_versions.txt

@@ -85,8 +85,8 @@ write_provenance() {
 			"bwa-mem3|bwa-mem3 version" "bwa-mem2|bwa-mem2 version" "bwa|bwa" \
 			"bowtie2|bowtie2 --version" "samtools|samtools --version" "bcftools|bcftools --version" "bedtools|bedtools --version" \
 			"minimap2|minimap2 --version" "winnowmap|winnowmap --version" "meryl|meryl --version" \
-			"nucmer|nucmer --version" "circlator|circlator version" "pilon|pilon --version" \
-			"k2|k2 --version" "kraken2|kraken2 --version" "taxonkit|taxonkit version" \
+			"nucmer|nucmer --version" "circlator|circlator version" "SPAdes|spades.py --version" "canu|canu -version" "pilon|pilon --version" \
+			"k2|k2 --version" "kraken2|kraken2 --version" "Recentrifuge|rcf --version" "taxonkit|taxonkit version" \
 			"seqkit|seqkit version" "seqtk|seqtk" "fastq-dl|fastq-dl --version" \
 			"fastp|fastp --version" "FastQC|fastqc --version" "MultiQC|multiqc --version" \
 			"QUAST|quast.py --version" "BUSCO|busco --version" "SyRI|syri --version" \
@@ -98,7 +98,7 @@ write_provenance() {
 			label=${entry%%|*}; cmd=${entry#*|}
 			command -v "${cmd%% *}" >/dev/null 2>&1 || continue
 			(
-				v=$(timeout 15 bash -c "$cmd" 2>&1 | grep -v '^[[:space:]]*$' | head -1)
+				v=$(PYTHONWARNINGS=ignore timeout 15 bash -c "$cmd" 2>&1 | grep -vE '^[[:space:]]*$|UserWarning:|from pkg_resources' | head -1)
 				printf '%-16s %s\n' "$label" "$v" > "$_pv_tmp/$(printf '%03d' "$_idx").txt"
 			) &
 		done

@@ -31,19 +31,16 @@ Usage: ILRA.sh [-options config.yaml] [options]
   -a   | -assembly <path>               Draft long-read assembly FASTA (.fa/.fasta, optionally .gz) [required]
   -o   | -output <dir>                  Output directory [required]
   -n   | -name <prefix>                 Output assembly prefix (<name>.ILRA.fasta; defaults to assembly basename)
-  -I   | -Illumina_reads | -illumina_reads <prefix|accession>
-                                        Paired-end Illumina root (<prefix>_1.fastq.gz & _2.fastq.gz) OR ENA/SRA accession (e.g. ERR204288)
-  -C   | -Correction_Illumina_reads | -correction_illumina_reads <yes|no>
+  -I   | -illumina_reads <prefix|acc>   Paired-end Illumina root (<prefix>_1.fastq.gz & _2.fastq.gz) OR ENA/SRA accession (e.g. ERR204288)
+  -C   | -correction_illumina_reads <yes|no>
                                         Perform Illumina-guided overlap filtering & polishing ('yes' default)
-  -c   | -corrected_reads <path|accession>
-                                        Corrected long reads (.fa/.fq[.gz] or ENA/SRA accession) for Step 5 Circlator & Step 7 QC
-  -rlr | -raw_long_reads <path|accession>
-                                        Optional raw long reads (.fa/.fq[.gz] or ENA/SRA accession) for standalone read-QC metrics only
-  -L   | -Long_reads_technology | -long_reads_technology <pb|ont>
+  -c   | -corrected_reads <path|acc>    Corrected long reads (.fa/.fq[.gz] or ENA/SRA accession) for Step 5 Circlator & Step 7 QC
+  -rlr | -raw_long_reads <path|acc>     Optional raw long reads (.fa/.fq[.gz] or ENA/SRA accession) for standalone read-QC metrics only
+  -L   | -long_reads_technology <pb|ont>
                                         Long-read platform: 'pb' (PacBio, default) or 'ont' (Oxford Nanopore)
   -r   | -reference <path>              Reference genome FASTA (optional; skips Step 3 ABACAS2 if omitted)
   -g   | -gff_file <path>               Reference annotation GFF/BED for Step 7 QUAST (optional)
-  -T   | -Taxon_ID | -taxon_id <id>     NCBI Taxon ID or scientific name (default: '5820', Plasmodium)
+  -T   | -taxon_id <id>                 NCBI Taxon ID or scientific name (default: '5820', Plasmodium)
   -m   | -mode <light|taxon|blast|both> Step 6 decontamination mode ('light' default)
   -D   | -databases <dir>               Folder containing Kraken2 and NCBI FCS BLAST databases
   -d   | -debug_step <step>             Start/resume step ('step0','step1','step2a','step2b','step3','step4','step4i','step5','step6','step7','all')
@@ -64,9 +61,8 @@ Usage: ILRA.sh [-options config.yaml] [options]
   -Cd  | -contained_end_deviation <bp>  Max unaligned overhang (bp) for contained contigs in Step 2b (default: 50)
   -Od  | -overlap_end_deviation <bp>    Max unaligned overhang (bp) at contig ends for overlap merging in Step 2b (default: 50)
   -Sa  | -step2b_aligner <aligner>      Step 2b short-read aligner: 'bwa-mem3' (default, auto-fallback), 'bwa-mem2', 'bwa', or 'bowtie2'
-  -R   | -Range_insert_size | -range_insert_size <bp>
-                                        Max Illumina insert-size range for Step 2b mapping when using bowtie2 (default: 800)
-  -F   | -filter_using_Illumina | -filter_using_illumina <yes|no>
+  -R   | -range_insert_size <bp>        Max Illumina insert-size range for Step 2b mapping when using bowtie2 (default: 800)
+  -F   | -filter_using_illumina <yes|no>
                                         Filter out contigs lacking short-read coverage ('yes' default)
   -Ncr | -notcovered_ratio_threshold <float>
                                         Contig mean-depth / genome-mean-depth cutoff for uncovered contigs (default: 0.10)
@@ -123,26 +119,21 @@ Usage: ILRA.sh [-options config.yaml] [options]
   -Cml | -circlator_min_len <bp>        Circlator --merge_min_length (default: 500)
 
   #### Step 6 — Decontamination (Kraken2 k2 Daemon / NCBI FCS):
-  -k   | -Kraken2_databases | -kraken2_databases <name>
-                                        Kraken2 DB folder inside -D or absolute path (default: 'k2_pluspfp'; see scripts/download_databases.sh)
+  -k   | -kraken2_databases <name>      Kraken2 DB folder inside -D or absolute path (default: 'k2_pluspfp'; see scripts/download_databases.sh)
   -Kd  | -kraken2_use_daemon <yes|no>   Use Kraken2 >=2.17.1 'k2 classify --use-daemon' ('yes' default)
   -Kkd | -kraken2_keep_daemon <yes|no>  Leave k2 daemon resident in RAM after Step 6 for subsequent runs ('no' default)
-  -K   | -Kraken2_fast_mode | -kraken2_fast_mode <yes|no>
-                                        DEPRECATED: k2 daemon mode replaces /dev/shm copying (kept for CLI compatibility)
   -Kcf | -kraken2_confidence <float>    Kraken2 --confidence threshold (default: 0.0)
   -Kku | -kraken2_keep_unclassified <yes|no>
                                         Retain Kraken2 unclassified contigs ('no' default)
 
   #### Step 7 — Assembly QC, Synteny, Storage Tidying & Final Report:
-  -q   | -quality_assesment | -quality_assessment <yes|no>
-                                        Run Step 7 evaluation, MultiQC, QC PDF, IGV session, and Sphinx final_report.html ('yes' default)
+  -q   | -quality_assessment <yes|no>   Run Step 7 evaluation, MultiQC, QC PDF, IGV session, and Sphinx final_report.html ('yes' default)
   -Q   | -busco_db <dataset>            BUSCO lineage dataset (empty = auto-lineage)
   -Bp  | -busco_predictor <metaeuk|miniprot|augustus>
                                         BUSCO eukaryote predictor ('metaeuk' default)
   -Sv  | -structural_variants <yes|no>  Enable QUAST GRIDSS SV detection ('no' default)
   -e   | -ending_telomere_seq_1 <seq>   Left telomere motif (default: 'CCCTAAACCCTAAACCCTAAA')
-  -E   | -Ending_telomere_seq_2 | -ending_telomere_seq_2 <seq>
-                                        Right telomere motif (default: 'TTTAGGGTTTAGGGTTTAGGG')
+  -E   | -ending_telomere_seq_2 <seq>   Right telomere motif (default: 'TTTAGGGTTTAGGGTTTAGGG')
   -Tw  | -telomere_window <bp>          Terminal scan window for telomere motifs (default: 1000)
   -Tap | -tapestry_extra_motifs <csv>   Extra motifs passed to Tapestry weave (default: 'TTAGGG,CTTATT')
   -Ngs | -ngenomesyn_min_len <bp>       NGenomeSyn minimum syntenic alignment length (default: 5000)
@@ -181,14 +172,14 @@ EOF
 		-a | -assembly) assembly=${arguments[index]} ;;
 		-o | -output) output=${arguments[index]} ;;
 		-n | -name) name=${arguments[index]} ;;
-		-I | -Illumina_reads | -illumina_reads) illumina_reads=${arguments[index]} ;;
-		-C | -Correction_Illumina_reads | -correction_illumina_reads) correction_illumina_reads=${arguments[index]} ;;
+		-I | -illumina_reads) illumina_reads=${arguments[index]} ;;
+		-C | -correction_illumina_reads) correction_illumina_reads=${arguments[index]} ;;
 		-c | -corrected_reads) corrected_reads=${arguments[index]} ;;
 		-rlr | -raw_long_reads) raw_long_reads=${arguments[index]} ;;
-		-L | -Long_reads_technology | -long_reads_technology) long_reads_technology=${arguments[index]} ;;
+		-L | -long_reads_technology) long_reads_technology=${arguments[index]} ;;
 		-r | -reference) reference=${arguments[index]} ;;
 		-g | -gff_file) gff_file=${arguments[index]} ;;
-		-T | -Taxon_ID | -taxon_id) taxon_id=${arguments[index]} ;;
+		-T | -taxon_id) taxon_id=${arguments[index]} ;;
 		-m | -mode) mode=${arguments[index]} ;;
 		-D | -databases) databases=${arguments[index]} ;;
 		-d | -debug_step) debug_step=${arguments[index]} ;;
@@ -205,10 +196,8 @@ EOF
 		-Cd | -contained_end_deviation) contained_end_deviation=${arguments[index]} ;;
 		-Od | -overlap_end_deviation) overlap_end_deviation=${arguments[index]} ;;
 		-Sa | -step2b_aligner) step2b_aligner=${arguments[index]} ;;
-		-R | -Range_insert_size | -range_insert_size) range_insert_size=${arguments[index]} ;;
-		-Smk | -smalt_kmer) smalt_kmer=${arguments[index]} ;;
-		-Sms | -smalt_step) smalt_step=${arguments[index]} ;;
-		-F | -filter_using_Illumina | -filter_using_illumina) filter_using_illumina=${arguments[index]} ;;
+		-R | -range_insert_size) range_insert_size=${arguments[index]} ;;
+		-F | -filter_using_illumina) filter_using_illumina=${arguments[index]} ;;
 		-Ncr | -notcovered_ratio_threshold) notcovered_ratio_threshold=${arguments[index]} ;;
 		-Mc | -merging_coverage_threshold) merging_coverage_threshold=${arguments[index]} ;;
 		-Md | -merging_coverage_deviation) merging_coverage_deviation=${arguments[index]} ;;
@@ -247,20 +236,17 @@ EOF
 		-Cdt | -circlator_data_type) circlator_data_type=${arguments[index]} ;;
 		-Cmi | -circlator_min_id) circlator_min_id=${arguments[index]} ;;
 		-Cml | -circlator_min_len) circlator_min_len=${arguments[index]} ;;
-		-k | -Kraken2_databases | -kraken2_databases) kraken2_databases=${arguments[index]} ;;
+		-k | -kraken2_databases) kraken2_databases=${arguments[index]} ;;
 		-Kd | -kraken2_use_daemon) kraken2_use_daemon=${arguments[index]} ;;
 		-Kkd | -kraken2_keep_daemon) kraken2_keep_daemon=${arguments[index]} ;;
-		-K | -Kraken2_fast_mode | -kraken2_fast_mode)
-			kraken2_fast_mode=${arguments[index]}
-			echo "WARNING: -K/-kraken2_fast_mode is deprecated; Kraken2 >=2.17.1 k2 daemon mode replaces /dev/shm copying." ;;
 		-Kcf | -kraken2_confidence) kraken2_confidence=${arguments[index]} ;;
 		-Kku | -kraken2_keep_unclassified) kraken2_keep_unclassified=${arguments[index]} ;;
-		-q | -quality_assesment | -quality_assessment) quality_assessment=${arguments[index]} ;;
+		-q | -quality_assessment) quality_assessment=${arguments[index]} ;;
 		-Q | -busco_db) busco_db=${arguments[index]} ;;
 		-Bp | -busco_predictor) busco_predictor=${arguments[index]} ;;
 		-Sv | -structural_variants) structural_variants=${arguments[index]} ;;
 		-e | -ending_telomere_seq_1) ending_telomere_seq_1=${arguments[index]} ;;
-		-E | -Ending_telomere_seq_2 | -ending_telomere_seq_2) ending_telomere_seq_2=${arguments[index]} ;;
+		-E | -ending_telomere_seq_2) ending_telomere_seq_2=${arguments[index]} ;;
 		-Tw | -telomere_window) telomere_window=${arguments[index]} ;;
 		-Tap | -tapestry_extra_motifs) tapestry_extra_motifs=${arguments[index]} ;;
 		-Ngs | -ngenomesyn_min_len) ngenomesyn_min_len=${arguments[index]} ;;
@@ -275,8 +261,6 @@ EOF
 		-b | -block_size) block_size=${arguments[index]} ;;
 		-Mdc | -max_depth_illumina) max_depth_illumina=${arguments[index]} ;;
 		-Mdl | -max_depth_long) max_depth_long=${arguments[index]} ;;
-		-Bi | -blast_block_size) blast_block_size=${arguments[index]} ;;
-		-Bl | -blast_block_size_large) blast_block_size_large=${arguments[index]} ;;
 		-Mj | -java_memory) java_memory=${arguments[index]} ;;
 		-lm | -low_memory) low_memory=${arguments[index]} ;;
 		-ls | -low_space) low_space=${arguments[index]} ;;
@@ -374,8 +358,6 @@ fi
 : "${overlap_end_deviation:=50}"
 : "${step2b_aligner:=bwa-mem3}"
 : "${range_insert_size:=800}"
-: "${smalt_kmer:=20}"
-: "${smalt_step:=3}"
 : "${filter_using_illumina:=yes}"
 : "${notcovered_ratio_threshold:=0.10}"
 : "${merging_coverage_threshold:=0.50}"
@@ -386,8 +368,6 @@ fi
 : "${block_size:=5}"
 : "${max_depth_illumina:=0}"
 : "${max_depth_long:=0}"
-: "${blast_block_size:=0}"
-: "${blast_block_size_large:=2}"
 : "${java_memory:=240g}"
 : "${low_memory:=no}"
 : "${low_space:=no}"
@@ -433,7 +413,6 @@ fi
 : "${kraken2_databases:=k2_pluspfp}"
 : "${kraken2_use_daemon:=yes}"
 : "${kraken2_keep_daemon:=no}"
-: "${kraken2_fast_mode:=no}"
 : "${kraken2_confidence:=0.0}"
 : "${kraken2_keep_unclassified:=no}"
 
@@ -490,7 +469,7 @@ _reject_shell_meta() {
 
 for _yn_key in dry_run non_interactive correction_illumina_reads qc_reads megablast_dust \
 	filter_using_illumina merging_two_sided pilon step4_reorder icorn2_whole_snpomatic icorn2_zero_var_skip step5_bait_organelles \
-	kraken2_use_daemon kraken2_keep_daemon kraken2_fast_mode kraken2_keep_unclassified \
+	kraken2_use_daemon kraken2_keep_daemon kraken2_keep_unclassified \
 	quality_assessment structural_variants convert_tables_excel tidy_tmp_files tidy_report_files \
 	step7_reuse_bams step7_parallel low_memory low_space ai_qc_pdf; do
 	_require_yn "$_yn_key"
@@ -502,13 +481,12 @@ case "$icorn2_skip_converged" in
 esac
 
 for _int_key in filter_contig_size megablast_word_size blast_batch_size overlap_length \
-	contained_end_deviation overlap_end_deviation range_insert_size smalt_kmer smalt_step \
+	contained_end_deviation overlap_end_deviation range_insert_size \
 	abacas2_split abacas2_blast abacas_check_overlap abacas_max_contig_end abacas_min_length \
 	abacas_min_identity abacas_word_size abacas_split_contigs abacas_gap_size \
 	iterations_polishing icorn2_fragment_size icorn2_min_qual \
 	icorn2_max_contig_size bowtie2_maxins step5_max_depth winnowmap_kmer circlator_min_id circlator_min_len \
-	telomere_window ngenomesyn_min_len step7_max_depth threads block_size max_depth_illumina max_depth_long \
-	blast_block_size blast_block_size_large; do
+	telomere_window ngenomesyn_min_len step7_max_depth threads block_size max_depth_illumina max_depth_long; do
 	_require_uint "$_int_key"
 done
 
@@ -680,9 +658,6 @@ fi
 if [ "$abacas2_split" -eq 0 ]; then
 	abacas2_split=$block_size
 fi
-if [ "$blast_block_size" -eq 0 ]; then
-	blast_block_size=$block_size
-fi
 
 if [ "$correction_illumina_reads" == "yes" ] && [ -z "$illumina_reads" ]; then
 	echo "Error: correction_illumina_reads is 'yes' but no illumina_reads (-I) were provided. Pass '-C no' to run without Illumina reads."
@@ -721,10 +696,7 @@ seq_technology="$long_reads_technology"
 low_mem="$low_memory"
 low_spa="$low_space"
 debug="$debug_step"
-kraken2_fast="$kraken2_fast_mode"
 blocks_size="$block_size"
-blast_blocks_size="$blast_block_size"
-blast_blocks_size_large="$blast_block_size_large"
 quality_step="$quality_assessment"
 quality_step_busco_db="$busco_db"
 quast_sv="$structural_variants"
