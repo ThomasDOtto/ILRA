@@ -2,12 +2,10 @@
 set -euo pipefail
 
 ILRA_ROOT="${ILRA_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
-EXTERNAL_SOFTWARE_DIR=$ILRA_ROOT/external_software
-conda_envs_path=$EXTERNAL_SOFTWARE_DIR/ILRA
+EXTERNAL_SOFTWARE_DIR="$ILRA_ROOT/external_software"
 
-export PATH=$conda_envs_path/ILRA_env_busco/bin:$conda_envs_path/ILRA_env/bin:$ILRA_ROOT:$ILRA_ROOT/bin:$EXTERNAL_SOFTWARE_DIR:$EXTERNAL_SOFTWARE_DIR/ABACAS2:$EXTERNAL_SOFTWARE_DIR/iCORN2:$HOME/bin:$PATH
-export PERL5LIB=$EXTERNAL_SOFTWARE_DIR/ABACAS2:$EXTERNAL_SOFTWARE_DIR/iCORN2
-export GATK_LOCAL_JAR=$conda_envs_path/ILRA_env/share/gatk4-4.3.0.0-0/gatk-package-4.3.0.0-local.jar
+export PATH="$ILRA_ROOT:$ILRA_ROOT/bin:$ILRA_ROOT/scripts:$EXTERNAL_SOFTWARE_DIR:$EXTERNAL_SOFTWARE_DIR/ABACAS2:$EXTERNAL_SOFTWARE_DIR/iCORN2:$PATH"
+export PERL5LIB="$EXTERNAL_SOFTWARE_DIR/ABACAS2:$EXTERNAL_SOFTWARE_DIR/iCORN2:${PERL5LIB:-}"
 
 TEST_DATA=$ILRA_ROOT/test_data
 READ_ROOT=$TEST_DATA/Illumina_short_reads_Pf_test_subset      # expects *_1.fastq.gz / *_2.fastq.gz

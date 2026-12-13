@@ -4,7 +4,7 @@ Improvement of Long Read Assemblies (ILRA) is an automated genome-finishing pipe
 
 ## Installation
 
-ILRA is distributed as a self-contained Apptainer/Singularity image (`~768 MiB`), which is the recommended way to run it. Choose one of the options below:
+ILRA is distributed as a self-contained Apptainer/Singularity container (`~768 MiB`), which is the recommended and supported way to install and run it. You can either:
 
 1. Download the ready-to-use `.sif` image from GitHub Releases:
 
@@ -22,18 +22,13 @@ ILRA is distributed as a self-contained Apptainer/Singularity image (`~768 MiB`)
 
    By default, the build packs the `main` branch. To pack a specific release tag or commit hash (recommended for reproducible publications), pass `--build-arg ILRA_REF=v2.0.0`. The packed commit is stored in `/ILRA/COMMIT` and recorded automatically in `provenance/` on every run.
 
-3. Single-environment Conda fallback (when Apptainer is unavailable):
-
-   ```bash
-   git clone https://github.com/ThomasDOtto/ILRA
-   bash ILRA/external_software/ILRA/ILRA_installation.sh 2>&1 | tee ILRA_installation.log
-   source ILRA/external_software/ILRA/path_to_source
-   ```
+Alternatively, and much less recommended, you can install the software dependencies manually by following the tool list and build steps in [`external_software/installation/ILRA.def`](https://github.com/ThomasDOtto/ILRA/blob/main/external_software/installation/ILRA.def), ensuring that all scripts in the repository are executable (`chmod +x`) and available on `PATH`.
 
 If you plan to run Step 6 decontamination (`-m taxon`, `-m blast`, or `-m both`; skipped under the default `-m light`), stage the Kraken2 index, NCBI `taxdump`, and NCBI Foreign Contamination Screen (FCS) BLAST databases once into a shared directory and pass it with `-D`:
 
 ```bash
-bash scripts/download_databases.sh -D /path/to/databases --preset pluspfp_16gb
+apptainer exec -B /path/to/databases:/path/to/databases ILRA.sif \
+  download_databases.sh -D /path/to/databases --preset pluspfp_16gb
 ```
 
 ## Quick start / Minimal examples
@@ -49,8 +44,6 @@ apptainer exec --pwd "$PWD" -B "$PWD":"$PWD" ILRA.sif \
 apptainer exec --pwd "$PWD" -B "$PWD":"$PWD" ILRA.sif \
   ILRA.sh -options test_data/options_test.yaml -o "$PWD/ILRA_test_out" -t 8 | tee -a ILRA_test.log
 ```
-
-With an activated Conda environment (`source external_software/ILRA/path_to_source`), invoke `./ILRA.sh` directly with the same arguments.
 
 ## ILRA arguments and workflow
 

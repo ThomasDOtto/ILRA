@@ -5,8 +5,6 @@ databases/
 __pycache__/
 *.pyc
 .DS_Store
-external_software/ILRA/ILRA_env/
-external_software/ILRA/ILRA_env_bwamem3/
 external_software/iCORN2/jdk1.7.0_80/
 external_software/iCORN2/jdk8u302-b08/
 external_software/iCORN2/picard.jar
