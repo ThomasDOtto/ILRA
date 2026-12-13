@@ -1,95 +1,129 @@
-# ILRA v2.0: Improvement of Long Read Assemblies
+# ILRA
 
-ILRA is an automated pipeline that curates, merges terminal overlaps, orders scaffolds, polishes homopolymer and STR errors, circularizes organelles, decontaminates sequences, and evaluates long-read *de novo* genome assemblies from PacBio or Oxford Nanopore reads. It was originally developed and benchmarked on *Plasmodium falciparum*, *Trypanosoma brucei*, *Leptosphaeria* spp., and *Homo sapiens* assemblies up to 1 Gbp.
-
-## What changed in ILRA v2.0
-
-### Configuration, dry-run checks, ENA/SRA input, and provenance
-
-Entire runs can be configured from one documented YAML file (`ILRA.sh -options your_config.yaml`), following the layout of [`reanalyzerGSE`](https://github.com/BioinfoIPBLN/reanalyzerGSE). CLI flags override values in the YAML file, which override built-in defaults. Unknown CLI flags stop the run, unknown YAML keys print a warning, `-dry | -dry_run` checks inputs, databases, tools, and ENA metadata without writing to the output folder, and `-I`, `-c`, and `-rlr` accept public ENA or SRA accessions (`-I ERR204288`, `-c SRR...`) alongside local files.
-
-Every run records `provenance/run_parameters_latest.yaml`, `run_history.tsv`, `step_times.tsv`, `tool_versions.txt`, `R_packages.txt`, `python_packages.txt`, and `reference_checksums.tsv`. Previously hardcoded thresholds across Steps 0 through 7 are exposed on both the CLI and YAML, including `contained_end_deviation`, `overlap_end_deviation`, `notcovered_ratio_threshold`, `merging_two_sided`, `abacas_check_overlap`, `abacas_max_contig_end`, `abacas_gap_size`, `icorn2_fragment_size`, `icorn2_min_qual`, `bowtie2_maxins`, `telomere_window`, `busco_predictor`, and `-cG | -compression_level`.
-
-### Tool updates and performance (`100%` assembly parity)
-
-On the bundled `test_data` run (16 threads, `-m light`), runtime drops from `828.0 s` in v1.5.3 to `178.9 s` (`4.63x` faster) with a byte-identical `test.ILRA.fasta`. On full *P. falciparum* `PfKE07` (32 threads, `-m both`, `23 Mbp`, `12.1M` Illumina pairs + PacBio RSII), runtime drops from `4.80 h` to `48.2 min` (`5.98x` faster) and peak RAM drops from `52.5 GB` (`72.1 GB` under Spark) to `8.29 GB`.
-
-- Step 2a uses `BLAST+ 2.17.0+` (`blastn -task megablast -mt_mode 1` with `BATCH_SIZE=500000`) in place of 2011 `blast-legacy` (`megablast`/`formatdb`) and GNU `parallel` contig splitting (`1.6x` faster, `100%` identical overlap and containment calls).
-- Step 2b uses `bwa-mem3` in place of 2011 `SMALT` (`6.3x` faster, `39 s` vs `246 s` on `12.1M` *P. falciparum* read pairs, `100%` header and single-base assembly parity), with automatic fallback to `bwa-mem2`, `bwa`, or `bowtie2 --very-sensitive-local`. `ILRA.findoverlaps_ver3.pl` streams `samtools depth`, cutting Step 2b peak RAM `23x` and runtime `1.7x` to `3.3x`, and sorts contig keys for deterministic merging.
-- Step 4 patches `snp-o-matic` (`findknownsnps`) for native `zlib` `.fastq.gz` streaming, 64-bit coordinates (removing 32-bit `uint` overflow on chromosomes `>61.36 Mbp`), and OpenMP 70-bit lane-bitmask pileups (`--pileup_v2 --threads`, `100%` byte-identical pileups, `4.6x` faster, `3.4x` less RAM, `0 GB` temporary FASTQ or pileup disk). `iCORN2` merges chunk VCFs into one concurrent `Ref || Qry` whole-assembly `snp-o-matic` pass (`-Iwa yes`), replaces intermediate `out.bam`, Apache Spark `MarkDuplicatesSpark`, and `Picard CreateSequenceDictionary` with streaming `samtools fixmate -m | sort | markdup` and `samtools dict` (`100%` byte-identical output, `8.7x` less peak RAM), stages `GenomeAnalysisTK.jar` in `/dev/shm` with `-XX:+UseParallelGC` and `--bam_compression 1`, balances multi-contig waves (`-P auto`), skips zero-variant chunks (`-Izs yes`) and converged rounds (`-Icf whole`, or per-chunk `-Icf yes`), and supports optional `Bowtie2 --reorder` (`-S4r yes`), `bcftools` haploid calling (`-Pc bcftools`), `bwa-mem3` mapping (`-S4a bwa-mem3`), or early stopping (`-Ies 0`).
-- Step 5 pre-baits organelle-candidate long reads via downweighted `Winnowmap -W -x` PAF mapping (`-S5b yes`) before competitive whole-assembly `Winnowmap -ax` mapping and keeps the longest organelle reads up to `-S5d` depth (`250` default) for `Circlator` (`SPAdes 4.3.0` / `Canu 2.3`).
-- Step 6 runs `Kraken2 2.17.2` in `k2 classify --use-daemon` mode with scoped daemon cleanup (replacing `/dev/shm` database copies) and executes all six NCBI FCS `blastn` and `vecscreen` screens concurrently across the whole assembly (`13.1x` faster, byte-identical masking BED and mitochondrion hits).
-- Step 7 pre-aligns reads once with `bwa-mem3` and `minimap2` (`-S7b yes`, `samtools`/`bcftools 1.25`, configurable evaluation depth cap `-S7d 50` matching `Tapestry`, and `O(1)`-interval `QUAST` `.cov` binning) for `QUAST --bam/--ref-bam`, pairs `Tapestry` with an indexed SQLite database, runs Step 7 branches concurrently (`-S7p yes`: `QUAST`, concurrent pre/post `BUSCO 6.1.0` + `BlobTools`, and `SyRI`/`plotsr`/`NGenomeSyn` + `Tapestry`), and pairs with optional post-Step-0 deterministic read-depth caps (`-Mdc`, `-Mdl`).
-- All steps stream directly to BAM or CRAM with zero `.sam` files on disk. Unified compression `-cG` (`1` to `9`, default `6`) controls output compression; `-Ti yes` (`tidy_tmp_files`) batch-compresses intermediate FASTAs/VCFs with `pigz`, archives retained BAMs to CRAM, and updates HTML download links (`relink_archived_report.py`).
-
-### Read-only input QC, offline reports, AI summaries, and container deployment
-
-- Step 0 evaluates paired Illumina reads and long reads without trimming or modifying input reads, and can run on its own with `-Es step0`.
-- Step 7 builds a collapsible Sphinx (`sphinxdoc`) `final_report.html` with full-text search, General Index, diagnostic `.. warning::` and `.. note::` callouts, nested drawers, TSV and `.xlsx` table downloads, `<name>_ILRA_QC_summary.pdf`, a self-contained offline `<name>_IGV_viewer.html` (`igv-reports`, `<name>_igv_session.xml`, and `igvShinyApp.R`), and a self-contained offline `<name>_ACT_viewer.html` (`3.ABACAS2/launch_ACT.sh` for Sanger `artemis`/`act`).
-- Passing `-Lep` and `-Lm` connects ILRA to any OpenAI-compatible `/v1/chat/completions` server (Ollama, vLLM, llama.cpp, OpenAI) to add inline Sphinx notes, MultiQC section summaries with severity highlights, and A4 commentary cards in `<name>_ILRA_QC_commented.pdf`, stripping `<think>` reasoning traces and scrubbing endpoint URLs, hostnames, `host:port`, and API keys from all outputs and logs.
-- `external_software/installation/ILRA.def` builds a self-contained `< 0.8 GiB` `ILRA.sif` image (with `/ILRA/COMMIT`, `/ILRA/BUILD_REF`, and pre-cached tool manifests), paired with the single-environment `external_software/ILRA/ILRA_env.yml` Conda fallback.
+Improvement of Long Read Assemblies (ILRA) is an automated genome-finishing pipeline for *de novo* long-read assemblies generated from PacBio or Oxford Nanopore data. Starting from a draft assembly (and optionally paired-end Illumina reads, long reads, a reference genome, and an annotation), ILRA filters short and contained contigs, merges short-read-validated terminal overlaps, orders scaffolds against a reference, iteratively polishes homopolymer and short tandem repeat errors, circularizes organelle genomes, screens for taxonomic and foreign sequence contamination, and compiles interactive quality-control reports.
 
 ## Installation
 
-### Option A: Apptainer container (recommended)
+ILRA is distributed as a self-contained Apptainer/Singularity image (`~768 MiB`), which is the recommended way to run it. Choose one of the options below:
 
-1. Download the ready-to-run `ILRA.sif` image (`~768 MiB`) from GitHub Releases:
+1. Download the ready-to-use `.sif` image from GitHub Releases:
+
+   ```bash
+   wget -L https://github.com/ThomasDOtto/ILRA/releases/download/v2.0.0/ILRA.sif -O ILRA.sif
+   ```
+
+2. Build the `.sif` image from the definition file in the repository:
+
+   ```bash
+   git clone https://github.com/ThomasDOtto/ILRA
+   export APPTAINER_MKSQUASHFS_ARGS='-comp xz -b 1M -Xbcj x86'
+   apptainer build ILRA.sif ILRA/external_software/installation/ILRA.def 2>&1 | tee ILRA.sif.build.log
+   ```
+
+   By default, the build packs the `main` branch. To pack a specific release tag or commit hash (recommended for reproducible publications), pass `--build-arg ILRA_REF=v2.0.0`. The packed commit is stored in `/ILRA/COMMIT` and recorded automatically in `provenance/` on every run.
+
+3. Single-environment Conda fallback (when Apptainer is unavailable):
+
+   ```bash
+   git clone https://github.com/ThomasDOtto/ILRA
+   bash ILRA/external_software/ILRA/ILRA_installation.sh 2>&1 | tee ILRA_installation.log
+   source ILRA/external_software/ILRA/path_to_source
+   ```
+
+If you plan to run Step 6 decontamination (`-m taxon`, `-m blast`, or `-m both`; skipped under the default `-m light`), stage the Kraken2 index, NCBI `taxdump`, and NCBI Foreign Contamination Screen (FCS) BLAST databases once into a shared directory and pass it with `-D`:
 
 ```bash
-wget -L https://github.com/ThomasDOtto/ILRA/releases/download/v2.0.0/ILRA.sif -O ILRA.sif
+bash scripts/download_databases.sh -D /path/to/databases --preset pluspfp_16gb
 ```
 
-2. Or build `ILRA.sif` from `external_software/installation/ILRA.def` (pass `--build-arg ILRA_REF=v2.0.0` to pin a release tag instead of `main`):
+## Quick start / Minimal examples
+
+Copy the documented YAML template ([scripts/config_template.yaml](https://github.com/ThomasDOtto/ILRA/blob/main/scripts/config_template.yaml)) or run the bundled *Plasmodium falciparum* example in [`test_data/`](https://github.com/ThomasDOtto/ILRA/tree/main/test_data):
 
 ```bash
-export APPTAINER_MKSQUASHFS_ARGS='-comp xz -b 1M -Xbcj x86'
-apptainer build --build-arg ILRA_REF=v2.0.0 ILRA.sif external_software/installation/ILRA.def 2>&1 | tee ILRA.sif.build.log
+# 1. Validate inputs, ENA/SRA accessions, databases, and tools without writing files (-dry yes):
+apptainer exec --pwd "$PWD" -B "$PWD":"$PWD" ILRA.sif \
+  ILRA.sh -options test_data/options_test.yaml -o "$PWD/ILRA_test_out" -dry yes
+
+# 2. Run the bundled test dataset (CLI flags override YAML settings):
+apptainer exec --pwd "$PWD" -B "$PWD":"$PWD" ILRA.sif \
+  ILRA.sh -options test_data/options_test.yaml -o "$PWD/ILRA_test_out" -t 8 | tee -a ILRA_test.log
 ```
 
-### Option B: single-environment Conda fallback
+With an activated Conda environment (`source external_software/ILRA/path_to_source`), invoke `./ILRA.sh` directly with the same arguments.
+
+## ILRA arguments and workflow
+
+Parameters are not positional. They can be supplied inline on the command line (run `ILRA.sh -h` or see [`scripts/parse_options.sh`](https://github.com/ThomasDOtto/ILRA/blob/main/scripts/parse_options.sh)) or through a single YAML configuration file via `-options config.yaml` (see [`scripts/config_template.yaml`](https://github.com/ThomasDOtto/ILRA/blob/main/scripts/config_template.yaml)). Command-line flags override values in the YAML file, which override built-in defaults.
+
+### Inputs, ENA/SRA accessions, dry-run validation, and step control
+
+- `-a`/`assembly` (draft FASTA, plain or `.gz`) and `-o`/`output` (destination directory) are required; `-n`/`name` sets the output prefix (`<name>.ILRA.fasta`).
+- `-I`/`illumina_reads` (paired-end root `<prefix>_1.fastq.gz` & `_2.fastq.gz`), `-c`/`corrected_reads` (long reads for circularization and evaluation), and `-rlr`/`raw_long_reads` (optional raw long reads for Step 0 read-QC metrics) accept either local paths or public ENA/SRA accessions (`ERR…`, `SRR…`, `SAMN…`, `PRJNA…`, comma-separated). Set `-L`/`long_reads_technology` to `pb` (PacBio, default) or `ont` (Oxford Nanopore), and `-C no` when running without Illumina short reads.
+- `-dry`/`dry_run: "yes"` validates all local paths, ENA/SRA metadata, Step 6 databases, and required tools in `PATH`, prints the resolved execution plan, and exits without creating or modifying the output directory.
+- `-d`/`debug_step` (`all`, `step0`, `step1`, `step2a`, `step2b`, `step3`, `step4`, `step4i`, `step5`, `step6`, `step7`) and `-Es`/`end_step` (`step0`..`step7`, or `none`) start or stop execution at any pipeline boundary. Incomplete runs in an existing output folder resume automatically (or skip the interactive countdown with `-y`/`non_interactive: "yes"`).
+
+### Read QC, contig filtering, overlap merging, and reference ordering (Steps 0–3)
+
+- **Step 0 (`-qr`/`qc_reads: "yes"`):** Profiles Illumina short reads (`seqkit`, `FastQC`, `fastp` in report-only mode) and long reads (length/N50/GC distributions) without trimming or modifying the reads passed to downstream assembly steps. Passing `-Es step0` runs ILRA as a standalone read-QC workflow. Optional `-Mdc`/`max_depth_illumina` and `-Mdl`/`max_depth_long` deterministically cap sequencing depth after Step 0 QC.
+- **Step 1 (`-f`/`filter_contig_size`, `5000` bp default):** Removes short contigs, logs discarded sequences in `Excluded.contigs.fofn`, and aligns discarded contigs back to the retained set to assess redundancy.
+- **Steps 2a & 2b:** Self-aligns the assembly with `BLAST+` (`blastn -task megablast`) to remove contained contigs (`-Ol`, `-Oi`, `-Of`), maps paired-end Illumina reads (`-Sa`/`step2b_aligner`: `bwa-mem3` default, `bwa-mem2`, `bwa`, or `bowtie2`), optionally excludes uncovered contigs (`-F`, `-Ncr`), and fuses terminal contig overlaps whose short-read depth matches the expected single-copy ratio (`-Mc`, `-Md`, `-Mts`, `-Od`, `-Cd`).
+- **Step 3 (`-r`/`reference`):** When a reference FASTA is provided, `ABACAS2` and `MUMmer4` (`-Acmp nucmer|promer`, `-Aml`, `-Ami`, `-Aco`, `-Ags`, `-Ab`) order and orient contigs into pseudochromosomes while preserving unplaced contigs in `3.ABACAS2/unplaced_abacasBin.fna`. Omitting `-r` skips Step 3 cleanly.
+
+### Iterative polishing, organelle circularization, and decontamination (Steps 4–6)
+
+- **Step 4 (`-i`/`iterations_polishing`, `3` default):** Iteratively corrects SNPs and short indels with `iCORN2` (`Bowtie2` or `-S4a bwa-mem3`, haploid `GATK` or `-Pc bcftools`, and OpenMP `snp-o-matic` physical read-pair validation directly on `.fastq.gz` files) or with `Pilon` (`-p yes`, `-Pfx`). Tuning flags control contig batching (`-P`), convergence skipping (`-Icf`, `-Izs`, `-Ies`), thread-invariant Bowtie2 ordering (`-S4r`), Java heap (`-Mj`), low-memory mode (`-lm`), and `/dev/shm` scratch staging (`-ls`).
+- **Step 5 (`-s`/`seq_circularize`, `'MT|M76611|API'` default):** When `-c` long reads are supplied and target contigs match `-s`, `Meryl`, `Winnowmap`, and `Circlator` (`SPAdes` / `Canu`) extract organelle reads (`-S5b`, `-S5d`) and circularize mitochondria, plastids, or plasmids.
+- **Step 6 (`-m`/`mode`):**
+  - `light` (default): Formats final FASTA sequences and skips database decontamination.
+  - `taxon`: Classifies contigs with `Kraken2` (`k2 classify --use-daemon`, `-Kd`, `-Kkd`, `-k`, `-Kcf`, `-Kku`), generates an interactive `Recentrifuge` chart, and retains contigs belonging to `-T`/`taxon_id` (NCBI Taxon ID or scientific name).
+  - `blast`: Screens contigs against NCBI FCS eukaryote/prokaryote contaminant, `VecScreen` adaptor, mitochondrion, and rRNA databases, masking foreign intervals for GenBank/ENA/DDBJ submission.
+  - `both`: Runs taxonomic filtering followed by NCBI FCS screening.
+
+### Quality assessment, synteny, storage tidying, and optional AI summaries (Step 7)
+
+- **Step 7 (`-q`/`quality_assessment: "yes"`):** Evaluates pre-ILRA vs. post-ILRA assemblies side by side with `QUAST` (using `-r` and `-g` when available, `-S7b`, `-S7d`, `-Sv`), `BUSCO` (`-Q`/`busco_db`, `-Bp metaeuk|miniprot|augustus`), terminal telomere motif scanning (`-e`, `-E`, `-Tw`), `Tapestry` (`-Tap`), `BlobToolKit`, `SyRI` + `plotsr` + `NGenomeSyn` (`-Ngs`), and `MultiQC`.
+- **Storage tidying (`-Ti`/`tidy_tmp_files: "yes"`, `-cG`/`compression_level: 6`):** Archives retained alignment BAMs to reference-linked CRAM, compresses intermediate step FASTAs/VCFs with `pigz` (keeping `<output>/<name>.ILRA.fasta` uncompressed), and updates report links.
+- **Optional AI summaries (`-Lep`/`llm_endpoint`, `-Lm`/`llm_model`):** Pointing `-Lep` at any OpenAI-compatible `/v1/chat/completions` server (local Ollama, vLLM, llama.cpp, or cloud API; `-Lm auto` queries `/v1/models`) adds text-only tabular interpretations to the Sphinx report (`-aii`), MultiQC sections (`-Mqa`), and `<name>_ILRA_QC_commented.pdf` (`-aipdf`). Endpoint URLs, hostnames, ports, and API keys (`-Lk`) are scrubbed from all generated files and logs.
 
 ```bash
-bash external_software/ILRA/ILRA_installation.sh
-source external_software/ILRA/path_to_source
+apptainer exec --pwd "$PWD" -B /data:/data ILRA.sif \
+  ILRA.sh -options my_run.yaml \
+  -Lep http://127.0.0.1:8000/v1/chat/completions -Lm auto -aii all -aipdf yes
 ```
 
-External Kraken2 and NCBI FCS BLAST databases for `-m taxon|blast|both` can be downloaded from Ben Langmead's AWS `k2` index suite and NCBI FTP with `bash scripts/download_databases.sh -D /path/to/databases --preset pluspfp_16gb` and passed via `-D /path/to/databases`.
+## Output
 
-## Quick start
+All outputs are written inside the `-o`/`output` folder:
 
-### 1. Copy and edit the YAML configuration template
-```bash
-cp scripts/config_template.yaml my_run.yaml
+- **`<name>.ILRA.fasta` and `Excluded.contigs.fofn`** at the root of the output directory contain the finished assembly and the step-by-step audit of excluded contigs.
+- **`final_report.html`** (together with `sphinx_report/`, which it links to via relative paths — move or archive the output directory intact when sharing) is the interactive entry point: collapsible sections cover assembly progression, input read QC, overlap merging and ABACAS2 placement, polishing iterations, decontamination, pre- vs. post-ILRA `BUSCO`/`QUAST`/telomere evaluations, diagnostic warnings, timing Gantt chart, and provenance.
+- **`QC_and_others/`** collects structured TSV and Excel (`.xlsx`) summary tables in `tables/`, the unified `<name>_ILRA_QC_summary.pdf` (plus `<name>_ILRA_QC_commented.pdf` when AI is enabled), `multiqc/multiqc_report.html`, a self-contained offline genome browser (`<name>_IGV_viewer.html`, `<name>_igv_session.xml`, `igvShinyApp.R`), and a self-contained offline synteny/tiling viewer (`<name>_ACT_viewer.html`, plus `3.ABACAS2/launch_ACT.sh` for desktop Sanger ACT).
+- **`provenance/`** records how the assembly was produced: `run_parameters_latest.yaml` (accepted directly back via `ILRA.sh -options`, with any LLM credentials redacted), `run_history.tsv`, `step_times.tsv`, `tool_versions.txt`, `R_packages.txt`, `python_packages.txt`, and `reference_checksums.tsv`.
+
+## AI-assisted development
+
+AI coding agents were used to assist with code refinement, performance optimization, testing, and documentation. The design and implementation of the software remain the responsibility of the authors, and all AI-assisted changes were reviewed and validated by the authors.
+
+## Comments, citation, and support
+
+The *Plasmodium* *de novo* assemblies generated in the ILRA study are available in [`PlasmodiumGenomes/`](https://github.com/ThomasDOtto/ILRA/tree/main/PlasmodiumGenomes), on Zenodo ([10.5281/zenodo.7516750](https://doi.org/10.5281/zenodo.7516750)), and at NCBI ([PRJNA714074](https://www.ncbi.nlm.nih.gov/bioproject/PRJNA714074) / [PRJNA757237](https://www.ncbi.nlm.nih.gov/bioproject/PRJNA757237)). ILRA is a continuation of the [IPA](https://github.com/ThomasDOtto/IPA) project, generalized across long-read sequencing platforms.
+
+Please cite the following article (and [Zenodo](https://doi.org/10.5281/zenodo.7516750)) when using ILRA in publications:
+
+> Ruiz, J. L., Reimering, S., Escobar-Prieto, J. D., Brancucci, N. M. B., Echeverry, D. F., Abdi, A. I., Marti, M., Gómez-Díaz, E., & Otto, T. D. (2023). From contigs towards chromosomes: automatic improvement of long read assemblies (ILRA). *Briefings in Bioinformatics*, 24(4), bbad248. https://doi.org/10.1093/bib/bbad248
+
+```bibtex
+@article{ruiz2023contigs,
+  title={From contigs towards chromosomes: automatic improvement of long read assemblies (ILRA)},
+  author={Ruiz, Jos{\'e} Luis and Reimering, Susanne and Escobar-Prieto, Juan David and Brancucci, Nicolas MB and Echeverry, Diego F and Abdi, Abdirahman I and Marti, Matthias and G{\'o}mez-D{\'\i}az, Elena and Otto, Thomas D},
+  journal={Briefings in Bioinformatics},
+  volume={24},
+  number={4},
+  pages={bbad248},
+  year={2023},
+  publisher={Oxford University Press}
+}
 ```
 
-### 2. Validate inputs (including ENA/SRA accessions), databases, and tools (`-dry`)
-```bash
-# Via Apptainer (recommended):
-apptainer exec -B /path/to/data:/path/to/data ILRA.sif ILRA.sh -options my_run.yaml -dry yes
-
-# Or directly with activated Conda fallback environment:
-./ILRA.sh -options test_data/options_test.yaml -dry yes
-```
-
-### 3. Execute on bundled `test_data` (CLI flags override YAML values)
-```bash
-# Via Apptainer (recommended):
-apptainer exec -B "$PWD":"$PWD" ILRA.sif ILRA.sh -options test_data/options_test.yaml -o "$PWD/ILRA_test_out" -t 8
-
-# Or directly:
-./ILRA.sh -options test_data/options_test.yaml -o /path/to/ILRA_test_out -t 8
-```
-
-### 4. Optional AI insights and AI-commented QC PDF
-```bash
-./ILRA.sh -options my_run.yaml \
-  -Lep http://127.0.0.1:8000/v1/chat/completions \
-  -Lm Qwen3-32B \
-  -aii all -aipdf yes
-```
-
-Run `./ILRA.sh -h` or check `scripts/config_template.yaml` for the full parameter list.
-
-## Citation and license
-
-Ruiz J.L., Reimering S., Escobar-Prieto J.D., Brancucci N.M.B., Echeverry D.F., Abdi A.I., Marti M., Gómez-Díaz E., & Otto T.D. (2023). *From contigs towards chromosomes: automatic improvement of long read assemblies (ILRA).* Briefings in Bioinformatics, 24(4), bbad248. https://doi.org/10.1093/bib/bbad248. Licensed under GNU GPL v3.0.
+ILRA is distributed under the GNU General Public License v3.0. Please open an [issue](https://github.com/ThomasDOtto/ILRA/issues) or [contact us](mailto:joseluis.ruiz@csic.es?subject=[GitHub]%20Source%20ILRA%20Support) for support.
