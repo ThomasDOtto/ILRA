@@ -41,6 +41,13 @@ class LLMTimeout(Exception):
     """Raised when the endpoint does not respond within the per-request timeout."""
 
 
+class LLMClientError(Exception):
+    """Raised on permanent HTTP 4xx errors (e.g. 401/403/404 model or path not found) with a redacted diagnostic."""
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
 def log(msg, file=sys.stderr):
     ts = time.strftime("%Y-%m-%d %H:%M:%S")
     print(f"[{ts}] {msg}", file=file, flush=True)
@@ -146,17 +153,114 @@ def _rejects_sampling(exc):
     return re.search(r"temperature|seed", body, re.IGNORECASE) is not None
 
 
+_MODEL_CACHE = {}
+
+
+def _build_opener(endpoint):
+    parsed = urllib.parse.urlparse(endpoint or "")
+    if (parsed.hostname or "").lower() in ("localhost", "127.0.0.1", "::1"):
+        return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener()
+
+
+def discover_models(endpoint, api_key="", timeout=10):
+    """Query OpenAI-compatible /v1/models (or Ollama /api/tags) and return served model IDs."""
+    if not endpoint:
+        return []
+    parsed = urllib.parse.urlparse(endpoint)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return []
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    candidates = []
+    if "/chat/completions" in parsed.path:
+        candidates.append(f"{origin}{parsed.path.rsplit('/chat/completions', 1)[0]}/models")
+    for p in ("/v1/models", "/api/models", "/models", "/api/tags"):
+        u = f"{origin}{p}"
+        if u not in candidates:
+            candidates.append(u)
+    headers = {"Accept": "application/json"}
+    if api_key and api_key != "dummy":
+        headers["Authorization"] = f"Bearer {api_key}"
+    opener = _build_opener(endpoint)
+    for url in candidates:
+        try:
+            req = urllib.request.Request(url, headers=headers, method="GET")
+            with opener.open(req, timeout=timeout) as resp:
+                body = json.loads(resp.read().decode("utf-8", "replace"))
+            if isinstance(body, dict):
+                if isinstance(body.get("data"), list):
+                    ids = [str(m.get("id")).strip() for m in body["data"] if isinstance(m, dict) and m.get("id")]
+                    if ids:
+                        return ids
+                if isinstance(body.get("models"), list):
+                    ids = [str(m.get("name") or m.get("id")).strip() for m in body["models"] if isinstance(m, dict) and (m.get("name") or m.get("id"))]
+                    if ids:
+                        return ids
+        except Exception:
+            continue
+    return []
+
+
+def resolve_model(endpoint, requested_model, api_key=""):
+    """Validate or auto-resolve requested_model against the endpoint's /v1/models list when available."""
+    req_m = (requested_model or "").strip()
+    cache_key = (endpoint or "", req_m)
+    if cache_key in _MODEL_CACHE:
+        return _MODEL_CACHE[cache_key]
+    served = discover_models(endpoint, api_key=api_key)
+    if not served:
+        resolved = req_m
+    elif not req_m or req_m.lower() == "auto":
+        resolved = served[0]
+        log(f"[LLM] Auto-selected served model '{resolved}' from endpoint /models list ({served}).")
+    elif req_m in served:
+        resolved = req_m
+    else:
+        ci_exact = [m for m in served if m.lower() == req_m.lower()]
+        ci_sub = [m for m in served if req_m.lower() in m.lower() or m.lower() in req_m.lower()]
+        if len(ci_exact) == 1:
+            resolved = ci_exact[0]
+            log(f"[LLM] Matched model '{req_m}' -> '{resolved}' (case-insensitive) from endpoint /models.")
+        elif len(ci_sub) == 1:
+            resolved = ci_sub[0]
+            log(f"[LLM] Matched model '{req_m}' -> '{resolved}' from endpoint /models ({served}).")
+        elif len(served) == 1:
+            resolved = served[0]
+            log(f"[LLM] Requested model '{req_m}' not found in endpoint /models; using sole served model '{resolved}'.")
+        else:
+            log(f"[LLM] WARNING: requested model '{req_m}' not in endpoint /models list: {served}")
+            resolved = req_m
+    _MODEL_CACHE[cache_key] = resolved
+    return resolved
+
+
 def chat_completion(endpoint, model, api_key, messages, timeout=300):
     global _sampling_accepted
+    model = resolve_model(endpoint, model, api_key=api_key)
     if _sampling_accepted:
         try:
             return _chat_completion(endpoint, model, api_key, messages, timeout, _SAMPLING)
         except urllib.error.HTTPError as exc:
             if not _rejects_sampling(exc):
-                raise
+                secrets = secret_values(endpoint=endpoint, api_key=api_key)
+                try:
+                    detail = exc.read().decode("utf-8", "replace").strip()[:240].replace("\n", " ")
+                except Exception:
+                    detail = ""
+                msg = f"HTTP Error {exc.code}: {exc.reason}" + (f" — {detail}" if detail else "")
+                raise LLMClientError(exc.code, mask(msg, secrets)[0]) from None
             _sampling_accepted = False
             log("[LLM] Endpoint rejected temperature/seed; retrying without sampling parameters.")
-    return _chat_completion(endpoint, model, api_key, messages, timeout, {})
+    try:
+        return _chat_completion(endpoint, model, api_key, messages, timeout, {})
+    except urllib.error.HTTPError as exc:
+        secrets = secret_values(endpoint=endpoint, api_key=api_key)
+        try:
+            detail = exc.read().decode("utf-8", "replace").strip()[:240].replace("\n", " ")
+        except Exception:
+            detail = ""
+        msg = f"HTTP Error {exc.code}: {exc.reason}" + (f" — {detail}" if detail else "")
+        raise LLMClientError(exc.code, mask(msg, secrets)[0]) from None
 
 
 def _chat_completion(endpoint, model, api_key, messages, timeout, sampling):

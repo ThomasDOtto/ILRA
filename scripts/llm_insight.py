@@ -141,8 +141,12 @@ def main():
     ap.add_argument("--timeout", type=int, default=int(os.environ.get("LLM_TIMEOUT") or "300"))
     a = ap.parse_args()
 
-    if not a.endpoint or not a.model:
-        llm_common.log("[llm_insight] LLM_ENDPOINT or LLM_MODEL not set; skipping AI insights.")
+    if not a.endpoint:
+        llm_common.log("[llm_insight] LLM_ENDPOINT not set; skipping AI insights.")
+        return 0
+    a.model = llm_common.resolve_model(a.endpoint, a.model, api_key=a.api_key)
+    if not a.model:
+        llm_common.log("[llm_insight] LLM_MODEL not set and /v1/models discovery returned no models; skipping AI insights.")
         return 0
 
     if a.outdir:
@@ -173,6 +177,10 @@ def main():
                 llm_common.log(f"[llm_insight] TIMEOUT on '{t_name}': {exc}")
                 timed_out = True
                 write_timeout_placeholder(out_md)
+            except llm_common.LLMClientError as exc:
+                secrets = llm_common.secret_values(endpoint=a.endpoint, api_key=a.api_key)
+                llm_common.log(f"[llm_insight] permanent client error on '{t_name}': {llm_common.mask(str(exc), secrets)[0]}; stopping remaining AI insight calls.")
+                break
             except Exception as exc:
                 secrets = llm_common.secret_values(endpoint=a.endpoint, api_key=a.api_key)
                 llm_common.log(f"[llm_insight] error on '{t_name}': {llm_common.mask(str(exc), secrets)[0]}; skipping.")

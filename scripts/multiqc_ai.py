@@ -91,13 +91,13 @@ def ask_llm(cfg, section_id, data):
         text, usage = llm_common.chat_completion(
             cfg.endpoint, cfg.model, cfg.api_key, messages, timeout=cfg.timeout
         )
-    except llm_common.LLMTimeout:
+    except (llm_common.LLMTimeout, llm_common.LLMClientError):
         raise
     except Exception as exc:
         secrets = llm_common.secret_values(endpoint=cfg.endpoint, api_key=cfg.api_key)
         print(f"[AI] error on {section_id}: {llm_common.mask(str(exc), secrets)[0]}", flush=True)
-        return "_(no AI response)_", {}
-    return (text or "_(no AI response)_"), usage
+        return "", {}
+    return (text or "").strip(), usage
 
 
 def ai_footer(cfg, usage, data_filename=None):
@@ -171,6 +171,11 @@ def data_file_for_section(data_dir, sec_id):
     if sec_id == "general_stats_table":
         p = os.path.join(data_dir, "multiqc_general_stats.txt")
         return p if os.path.isfile(p) else None
+    if sec_id == "quast-stats":
+        for qf in ("quast_table.txt", "multiqc_quast.txt"):
+            p = os.path.join(data_dir, qf)
+            if os.path.isfile(p):
+                return p
     try:
         files = [f for f in os.listdir(data_dir) if f.lower().endswith(".txt")]
     except OSError:
@@ -196,11 +201,9 @@ def data_file_for_section(data_dir, sec_id):
     if hit:
         return hit
 
-    key_descriptors = ["length", "duplication", "adapter", "overrepresented", "gc"]
+    key_descriptors = ("length", "duplication", "adapter", "overrepresented", "gc", "quality", "counts", "status")
     sec_low = sec_id.lower()
-    required_terms = [d for d in key_descriptors if d in sec_low]
-    if "n_content" in sec_low or "per_base_n" in sec_low:
-        required_terms.append("n_content")
+    sec_has_n = ("n_content" in sec_low or "per_base_n" in sec_low)
 
     skip = (
         "multiqc_citations",
@@ -223,7 +226,9 @@ def data_file_for_section(data_dir, sec_id):
         low = f.lower()
         if module not in low or low.rsplit(".", 1)[0] in skip:
             continue
-        if any(req not in low for req in required_terms):
+        if ("n_content" in low) != sec_has_n:
+            continue
+        if any((kd in sec_low) != (kd in low) for kd in key_descriptors):
             continue
         n = sum(1 for t in toks if t in low)
         if n < need:
@@ -310,7 +315,11 @@ def per_section(cfg, out_dir):
             timed_out = True
             html, _ = inject(html, sec_id, timeout_box())
             continue
-        if llm_common.is_degraded(text):
+        except llm_common.LLMClientError as exc:
+            secrets = llm_common.secret_values(endpoint=cfg.endpoint, api_key=cfg.api_key)
+            print(f"[AI] permanent client error on {sec_id} ({llm_common.mask(str(exc), secrets)[0]}); aborting remaining MultiQC sections.", flush=True)
+            break
+        if not text or llm_common.is_degraded(text):
             continue
         html, _ = inject(html, sec_id, md_to_html(text) + "\n" + ai_footer(cfg, usage, data_filename=f))
     with open(html_path, "w", encoding="utf-8", errors="surrogateescape", newline="") as fh:
@@ -350,8 +359,12 @@ def main():
 
     analysis_dir = a.analysis_dir or a.pos_analysis_dir or "."
     ai_mode = a.builtin or a.per_section
-    if ai_mode and (not a.llm_model or (a.ai_provider == "custom" and not a.llm_endpoint)):
-        ap.error("AI mode requires LLM_ENDPOINT and LLM_MODEL.")
+    if ai_mode and a.ai_provider == "custom" and not a.llm_endpoint:
+        ap.error("AI mode with custom provider requires LLM_ENDPOINT.")
+    if ai_mode and a.llm_endpoint:
+        a.llm_model = llm_common.resolve_model(a.llm_endpoint, a.llm_model, api_key=a.llm_api_key)
+    if ai_mode and not a.llm_model:
+        ap.error("AI mode requires LLM_MODEL (or an endpoint exposing /v1/models).")
 
     cfg = Config(a)
     if not a.skip_multiqc:

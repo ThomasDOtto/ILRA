@@ -1031,25 +1031,34 @@ PY_GC
 
 	# Determine Eukaryota ('E') vs Prokaryota/Bacteria/Archaea ('P') cleanly (Fixes v1.5.3 Bug #3!)
 	top_level="E"
+	_tmp_taxdump=""
 	if command -v taxonkit >/dev/null 2>&1; then
-		if [[ ! -f "$databases/taxdump/names.dmp" ]]; then
-			mkdir -p "$databases/taxdump"
-			( cd "$databases/taxdump" && wget -q --timeout=30 https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/taxdmp.zip && unzip -o -qq taxdmp.zip && rm -f taxdmp.zip ) || true
-		fi
-		if [[ -f "$databases/taxdump/names.dmp" ]]; then
-			if [[ "$taxonid" =~ ^[0-9]+$ ]]; then
-				taxon_name=$(taxonkit list --ids "$taxonid" -n -r --data-dir "$databases/taxdump" | grep "$taxonid" || true)
+		_td_dir="$databases/taxdump"
+		if [[ ! -f "$_td_dir/names.dmp" ]]; then
+			if mkdir -p "$_td_dir" 2>/dev/null && [ -w "$_td_dir" ]; then
+				:
 			else
-				taxonid=$(echo "$taxonid" | taxonkit name2taxid --data-dir "$databases/taxdump" | head -1 | cut -f2)
-				taxon_name=$(taxonkit list --ids "$taxonid" -n -r --data-dir "$databases/taxdump" | grep "$taxonid" || true)
+				_tmp_taxdump="$dir/7.Stats/.taxdump"
+				mkdir -p "$_tmp_taxdump"
+				_td_dir="$_tmp_taxdump"
 			fi
-			lin_str=$(echo "$taxonid" | taxonkit lineage --data-dir "$databases/taxdump" 2>/dev/null || true)
+			( cd "$_td_dir" && wget -q --timeout=30 https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/taxdmp.zip && unzip -o -qq taxdmp.zip && rm -f taxdmp.zip ) || true
+		fi
+		if [[ -f "$_td_dir/names.dmp" ]]; then
+			if [[ "$taxonid" =~ ^[0-9]+$ ]]; then
+				taxon_name=$(taxonkit list --ids "$taxonid" -n -r --data-dir "$_td_dir" | grep "$taxonid" || true)
+			else
+				taxonid=$(echo "$taxonid" | taxonkit name2taxid --data-dir "$_td_dir" | head -1 | cut -f2)
+				taxon_name=$(taxonkit list --ids "$taxonid" -n -r --data-dir "$_td_dir" | grep "$taxonid" || true)
+			fi
+			lin_str=$(echo "$taxonid" | taxonkit lineage --data-dir "$_td_dir" 2>/dev/null || true)
 			if echo "$lin_str" | grep -q "Eukaryota"; then
 				top_level="E"
 			elif echo "$lin_str" | grep -q -E "Bacteria|Archaea|Prokaryota|Viruses"; then
 				top_level="P"
 			fi
 		fi
+		[ -n "$_tmp_taxdump" ] && rm -rf "$_tmp_taxdump" 2>/dev/null || true
 	fi
 	cd "$dir/7.Stats" || exit 1
 

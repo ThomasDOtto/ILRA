@@ -82,7 +82,7 @@ def ask_ai_slide(endpoint, model, api_key, ctx_win, prompt, raw_tsv, timeout=180
         ans, usage = llm_common.chat_completion(endpoint, model, api_key, msgs, timeout=timeout)
         ans, _ = llm_common.mask(ans or "", secrets)
         return ans, usage
-    except llm_common.LLMTimeout:
+    except (llm_common.LLMTimeout, llm_common.LLMClientError):
         raise
     except Exception as exc:
         print(f"[ILRA QC PDF AI] Warning: {llm_common.mask(str(exc), secrets)[0]}", flush=True)
@@ -100,8 +100,8 @@ def render_matplotlib_pages(outdir, name, do_ai):
 
     tables_dir = os.path.join(outdir, "QC_and_others", "tables")
     endpoint = os.environ.get("LLM_ENDPOINT", "").strip()
-    model = os.environ.get("LLM_MODEL", "").strip()
     api_key = os.environ.get("LLM_API_KEY", "dummy")
+    model = llm_common.resolve_model(endpoint, os.environ.get("LLM_MODEL", "").strip(), api_key=api_key) if (do_ai and endpoint) else os.environ.get("LLM_MODEL", "").strip()
     ctx_win = int(os.environ.get("LLM_CONTEXT_WINDOW") or "128000")
     timeout = int(os.environ.get("LLM_TIMEOUT") or "300")
     use_ai = bool(do_ai and endpoint and model)
@@ -178,15 +178,18 @@ def render_matplotlib_pages(outdir, name, do_ai):
     targets = [pdf_base] + ([pdf_ai] if pdf_ai else [])
 
     timed_out = False
+    client_failed = False
+    ai_cards_added = 0
     for fname, sec_title, ai_prompt in TABLE_SECTIONS:
         tpath = os.path.join(tables_dir, fname)
         hdr, rws = read_tsv(tpath)
         if not hdr or not rws:
             continue
         add_table_slide(targets, sec_title, hdr, rws)
-        if pdf_ai is not None:
+        if pdf_ai is not None and not client_failed:
             if timed_out:
                 add_ai_card(pdf_ai, sec_title, "ai_insights timeout. Please try again.", {}, model, fname)
+                ai_cards_added += 1
                 continue
             raw_txt = open(tpath, "r", encoding="utf-8", errors="replace").read()
             try:
@@ -194,9 +197,16 @@ def render_matplotlib_pages(outdir, name, do_ai):
             except llm_common.LLMTimeout:
                 timed_out = True
                 add_ai_card(pdf_ai, sec_title, "ai_insights timeout. Please try again.", {}, model, fname)
+                ai_cards_added += 1
+                continue
+            except llm_common.LLMClientError as exc:
+                secrets = llm_common.secret_values(endpoint=endpoint, api_key=api_key)
+                print(f"[ILRA QC PDF AI] Permanent client error ({llm_common.mask(str(exc), secrets)[0]}); skipping remaining AI PDF slides.", flush=True)
+                client_failed = True
                 continue
             if ai_txt and not llm_common.is_degraded(ai_txt):
                 add_ai_card(pdf_ai, sec_title, ai_txt, usage, model, fname)
+                ai_cards_added += 1
 
     png_candidates = [
         (os.path.join(outdir, "QC_and_others", "plots", "long_reads_qc_distributions.png"), "Long-Read Length Distribution"),
@@ -216,7 +226,7 @@ def render_matplotlib_pages(outdir, name, do_ai):
     pdf_base.close()
     if pdf_ai is not None:
         pdf_ai.close()
-    return base_buf.getvalue(), (ai_buf.getvalue() if ai_buf is not None else None)
+    return base_buf.getvalue(), (ai_buf.getvalue() if (ai_buf is not None and ai_cards_added > 0) else None)
 
 
 def append_existing_pdfs(lead_bytes, extra_pdf_paths, out_pdf_path):
