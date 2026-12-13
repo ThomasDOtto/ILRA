@@ -33,9 +33,17 @@ On the bundled `test_data` run (16 threads, `-m light`), runtime drops from `828
 
 ### Option A: Apptainer container (recommended)
 
+1. Download the ready-to-run `ILRA.sif` image (`~768 MiB`) from GitHub Releases:
+
+```bash
+wget -L https://github.com/ThomasDOtto/ILRA/releases/download/v2.0.0/ILRA.sif -O ILRA.sif
+```
+
+2. Or build `ILRA.sif` from `external_software/installation/ILRA.def` (pass `--build-arg ILRA_REF=v2.0.0` to pin a release tag instead of `main`):
+
 ```bash
 export APPTAINER_MKSQUASHFS_ARGS='-comp xz -b 1M -Xbcj x86'
-apptainer build ILRA.sif external_software/installation/ILRA.def 2>&1 | tee ILRA.sif.build.log
+apptainer build --build-arg ILRA_REF=v2.0.0 ILRA.sif external_software/installation/ILRA.def 2>&1 | tee ILRA.sif.build.log
 ```
 
 ### Option B: single-environment Conda fallback
