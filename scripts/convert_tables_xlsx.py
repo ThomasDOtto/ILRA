@@ -2,7 +2,7 @@
 """Export ILRA v2.0 TSV summary tables into native OpenXML (.xlsx) spreadsheets.
 
 Uses Python's standard library only (zero external runtime dependencies), enforces Excel's
-32,767-character cell limit (splitting long text rows cleanly like reanalyzerGSE's R_convert_tables.R),
+32,767-character cell limit (splitting long text rows cleanly across continuation cells),
 styles header rows in bold, and preserves numeric cell types.
 """
 

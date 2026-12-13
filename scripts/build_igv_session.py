@@ -3,7 +3,7 @@
 Generate ILRA v2.0 Genome Browser (IGV) deliverables:
   1. QC_and_others/<name>_IGV_viewer.html — 100% offline self-contained igv.js HTML (via igv-reports create_report, with pure-Python offline fallback)
   2. QC_and_others/<name>_igv_session.xml — pre-configured Desktop IGV XML session
-  3. QC_and_others/igvShinyApp.R          — pre-filled R igvShiny whole-genome browser app (matching reanalyzerGSE)
+  3. QC_and_others/igvShinyApp.R          — pre-filled R igvShiny whole-genome browser app
 """
 
 import argparse
@@ -371,7 +371,7 @@ def main():
     with open(xml_path, "w", encoding="utf-8") as fh:
         fh.write(xml_doc)
 
-    # 2. Pre-filled igvShinyApp.R (matching reanalyzerGSE)
+    # 2. Pre-filled igvShinyApp.R
     write_igv_shiny_app(qc_dir, args.name, tracks)
 
     # 3. True Single-File Self-Contained Offline IGV HTML (<name>_IGV_viewer.html)

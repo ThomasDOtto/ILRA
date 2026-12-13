@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compile ILRA v2.0 unified multi-page QC PDF and optional AI commentary slides.
 
-Modeled on reanalyzerGSE/scripts/qc_pdf_ai.py:
+Workflow:
   1. Builds <outdir>/QC_and_others/<name>_ILRA_QC_summary.pdf combining rendered summary
      table cards, embedded PNG plots, and existing PDF figures (BUSCO, Step 1 contig distributions,
      long-read distributions, SyRI/plotsr synteny, Gantt chart).

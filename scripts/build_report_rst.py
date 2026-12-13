@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate Sphinx index.rst (and standalone HTML fallback) for ILRA v2.0 final_report.html.
 
-Brings ILRA v2.0 to full parity with reanalyzerGSE's Sphinx reporting:
+Features of ILRA v2.0 Sphinx reporting:
   - Native Sphinx :download:, .. literalinclude::, and .. index:: entries (enabling search.html & genindex.html)
   - Automatic diagnostic admonitions (.. warning:: / .. note::) for unplaced contigs, uncovered contigs,
     contaminant removals, telomere completeness, and BUSCO changes

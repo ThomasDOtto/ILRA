@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Rewrite report download/file links when tidy_tmp_files compresses intermediates (.gz / .cram).
 
-Modeled on reanalyzerGSE/scripts/relink_archived_report.py so zero links in final_report.html
+Updates relative download and asset links so zero links in final_report.html
 or sphinx_report/html/*.html break after end-of-pipeline storage tidying.
 """
 

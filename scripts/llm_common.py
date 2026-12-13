@@ -1,6 +1,6 @@
 """
 llm_common.py -- shared LLM plumbing for ILRA v2.0 AI features
-(multiqc_ai.py and llm_insight.py), adapted from reanalyzerGSE.
+(multiqc_ai.py, llm_insight.py, and build_qc_pdf.py).
 
 Hard invariants:
   1. TEXT-ONLY: Every message sent to chat_completion() must be a plain string
