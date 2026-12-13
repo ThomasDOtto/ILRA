@@ -1,111 +1,60 @@
-## Quick start / Minimal example
+# Quick start / Minimal example (`test_data`)
+
+This folder contains a four-contig *Plasmodium falciparum* subset (`742.9 kb` draft assembly, paired-end Illumina reads, corrected PacBio long reads, and the *P. falciparum* 3D7 reference genome and GFF annotation) together with [`options_test.yaml`](options_test.yaml).
+
+## Running the example with Apptainer
+
+Run from the root of the `ILRA` repository using `ILRA.sif` (downloaded from GitHub Releases or built from `external_software/installation/ILRA.def`; see the main [`README.md`](../README.md)):
+
+```bash
+# Optional: download the ready-to-use Apptainer image if not already present
+# wget -L https://github.com/ThomasDOtto/ILRA/releases/download/v2.0.0/ILRA.sif -O ILRA.sif
+
+# 1. Dry-run check (validates inputs and tools without writing to the output folder)
+apptainer exec --pwd "$PWD" -B "$PWD":"$PWD" ILRA.sif \
+  ILRA.sh -options test_data/options_test.yaml -o "$PWD/test_data/out_ILRA_test_v2" -dry yes
+
+# 2. Run in 'light' mode (skips external decontamination databases; ~3 min and ~5 GB RAM on 8-16 threads)
+apptainer exec --pwd "$PWD" -B "$PWD":"$PWD" ILRA.sif \
+  ILRA.sh -options test_data/options_test.yaml -o "$PWD/test_data/out_ILRA_test_v2" -t 8 \
+  2>&1 | tee -a out_ILRA_test_v2.log
 ```
-source ILRA/external_software/ILRA/path_to_source # To get the PATH that must be exported if you have followed the conda-based solution for installation, please make sure that no other conda environment is activated beforehand
-cd ILRA/test_data
-# 'Light' mode skipping decontamination:
-ILRA.sh -a assembly_Pf_test.fasta -o out_ILRA_test2 -c corrected_reads_Pf_test_subset.fastq.gz -n test -r PlasmoDB-47_Pfalciparum3D7_Genome_core_PMID_29862326.fasta -I Illumina_short_reads_Pf_test_subset -t 4 -g PlasmoDB-50_Pfalciparum3D7.gff -L pb -M 32g 2>&1 | tee -a out_ILRA_test2_log.txt
+
+Equivalent inline CLI invocation without a YAML file:
+
+```bash
+apptainer exec --pwd "$PWD" -B "$PWD":"$PWD" ILRA.sif \
+  ILRA.sh \
+    -a test_data/assembly_Pf_test.fasta \
+    -I test_data/Illumina_short_reads_Pf_test_subset \
+    -c test_data/corrected_reads_Pf_test_subset.fastq.gz \
+    -L pb \
+    -r test_data/PlasmoDB-47_Pfalciparum3D7_Genome_core_PMID_29862326.fasta \
+    -g test_data/PlasmoDB-50_Pfalciparum3D7.gff \
+    -o "$PWD/test_data/out_ILRA_test_v2" \
+    -n test -t 8 -Mj 16g -y yes
 ```
 
-The output of this test run is contained in the folder 'out_ILRA_test' and the log in the file 'out_ILRA_test_log.txt'. 
+To also exercise Step 6 taxonomic and foreign-contamination screening (`-m both`), stage the databases once with `download_databases.sh -D /path/to/databases --preset pluspfp_16gb` and add `-m both -D /path/to/databases` (binding `-B /path/to/databases:/path/to/databases`); one contaminant contig is removed in `-m both`, leaving two finished sequences (`649,047 bp`). Pass `-q no` if you want to skip Step 7 quality evaluation.
 
+*(The folder `out_ILRA_test/` and `out_ILRA_test_log.txt` in this directory preserve the reference `test.ILRA.fasta` output from the original ILRA publication benchmark.)*
 
-Please note that the majority of intermediate files have been removed for the sake of simplicitiy in this walkthrough, keeping only relevant logs and output files as results. The input sequences were a mock subset with 4 contigs. This run in 'light' mode with 4 threads took ~1 hour and required ~30 GB RAM. The majority of runtime (~50 minutes) and RAM usage corresponded to the last step of quality assesment of the already-corrected sequences (which could be ommited with the parameter '-q no').
-This was a run in the default 'light mode'. Once several external databases are downloaded, a full run including '-m both' to activate the decontamination step based on taxonomy classification and blasting would require the installation of the databases and ~5 more minutes and ~70 GB of RAM. One contig would be identified as contamination and discarded.
+## Output directory overview
 
-Please go through the output file 'out_ILRA_test_log.txt' and the folder 'out_ILRA_test' to get the details on the example run of pipeline and the final output. Here, we provide the following overview:
+A completed run in `out_ILRA_test_v2/` produces the following structure (with default `-Ti yes` storage tidying enabled):
 
-0. Root directory
-   - Excluded.contigs.fofn - Information on the contigs that have been merged or discarded during execution
-   - all_output_files_log_out.txt - List of all the files contained in the directories and subfolders
-   - test.ILRA.fasta - ILRA-corrected sequences
-1. Filtering
-   - 01.assembly.fa - sequences corrected after step 1
-   - formatdb.log - Log of the indexing for BLAST
-2. MegaBLAST
-   - 02.assembly.fa.gz - Sequences pre- and post-correction in this step, and the contigs identified to be contained in other, not covered by short reads, or merged
-   - 03.assembly.fa
-   - mergedseq_OUT.fasta.gz
-   - notcovered_OUT.fasta.gz
-   - contained_OUT.fasta.gz
-   
-   - List.Contained.fofn - List of contigs identified to be contained in others and information on the BLAST performed
-   - 02.ListContained.txt
-   - comp.self1.blast.length
-   
-   - ILRA.findoverlaps_ver3.pl_log_out.txt - Various logs containing the output of the execution of multiple software and scripts in this step
-   - ILRA.findoverlaps_ver3.pl_log_out_perl_warnings_errors.txt
-   - ILRA.runSMALT_ver2.sh_log_out.txt
-   - megablast_parallel_log_out.txt
-   - megablast_parallel_log_out_2.txt
-   - results_OUT.txt
-   - log_OUT.txt
-3. ABACAS2
-   - comp - Folder containing the output files from BLAST against reference. Meant for visualization of each contig with ACT (Artemis) and others
-   - 03b.assembly.fa - Sequences post-correction in this step
-   - Res.abacasBin.fna.gz - Sequences placed in the bin by ABACAS2 because they could not be ordered when comparing with the reference
-   - Res.Pf3D7_01_v3.contigs.gff - Coverage plots and gff files for all the contigs in the corrected sequences
-   - Res.Pf3D7_01_v3.refCoverage.plot.gz
-   - Res.Pf3D7_API_v3.contigs.gff
-   - Res.Pf3D7_API_v3.refCoverage.plot.gz
-   - Res.Pf_M76611.contigs.gff
-   - Res.Pf_M76611.refCoverage.plot.gz
-   
-   - abacas2.doTilingGraph.pl_parallel_log_out.txt - Various logs containing the output of the execution of multiple software and scripts in this step
-   - abacas2.doTilingGraph.pl_parallel_log_out_2.txt
-   - abacas_log_out.txt
-   - abacas_log_out_warnings_errors.txt
-   - formatdb_parallel_log_out.txt
-   - formatdb_parallel_log_out_2.txt
-   - megablast_parallel_log_out.txt
-4. iCORN2
-   - ICORN2.03b.assembly.fa.1 - Original sequences to be corrected in this step
-   - ICORN2.03b.assembly.fa.2 - Sequences corrected after first iCORN2 iteration
-   - ICORN2.03b.assembly.fa.3 - Sequences corrected after second iCORN2 iteration
-   - ICORN2.03b.assembly.fa.4 - Sequences corrected after third iCORN2 iteration
-
-   - log.1.out - Log for the correction of each input sequence first iteration
-   - log.2.out - Log for the correction of each input sequence second iteration
-   - log.3.out - Log for the correction of each input sequence third iteration
-
-   - icorn2.mapper_log_out.txt - Various logs containing the output of the execution of multiple software and scripts in this step
-   - icorn2.serial_bowtie2.sh_log_out.txt
-   - processing_decompressing_log_out.txt
-   - processing_decompressing_log_out_2.txt
-     
-     - ICORN2_1 - Output and intermediate logs for each iCORN2 iteration
-     - ICORN2_2
-     - ICORN2_3
-5. Circlator
-   - List.circular_sequences.fofn - List of contigs identified to be circular
-   - Mapped.corrected.04.sam.cram - CRAM file containing the aligment of corrected long reads to the sequences to be circularized
-   - 05.assembly.fa - Sequences pre- and post-circularization in this step
-   - ForCirc.Ref.fasta.gz
-   - ForCirc.Ref_2.fasta.gz
-   - ForCirc.reads.fasta.gz
-   - ForCirc.reads_2.fasta.gz
-
-   - circlator_log_out.txt - Various logs containing the output of the execution of multiple software and scripts in this step
-   - mapping_corrected_reads_log_out.txt
-   - meryl_count_log_out.txt
-   - meryl_print_log_out.txt
-   - repetitive_k15.txt
-6. Decontamination - Skipped
-7. Stats
-   - 07.Contigs_GC_size.txt - The log files and results of multiple scripts to evaluate the ILRA-corrected sequences, particularly the telomere regions, and the sequencing reads used
-   - 07.TelomerContigs.txt
-   - 07.TelomeresSummary.txt
-   - 07.Telomeres_seq_1kb.txt
-   - 07.assembly_stats_original_correction_ILRA.txt
-   - 07.fastq_info_depth_IlluminaReads_assembly.txt
-
-   - Illumina_short_reads_Pf_test_subset_1_fastqc.html - FastQC output of the Illumina short reads
-   - Illumina_short_reads_Pf_test_subset_2_fastqc.html
-
-   - busco_log_out.txt - Log of the execution of BUSCO
-   - quast.py_log_out.txt - Log of the execution of QUAST
-   - NGenomeSyn - Folder containing the logs and output of NgenomeSyn
-   - asm2stats_results - Folder containing the logs and output of asm2stats
-   - busco_results/test - Folder containing the logs and output of BUSCO
-   - plotsr_results - Folder containing the logs and output of plotsr
-   - quast_results/results_2023_04_05_10_50_46 - Folder containing the logs and output of QUAST
-   - tapestry - Folder containing the logs and output of tapestry
+- **Root directory**
+  - `test.ILRA.fasta` — finished assembly (`3` sequences, `683,296 bp` in `-m light`: one merged nuclear chromosome plus circularized apicoplast and mitochondrion).
+  - `Excluded.contigs.fofn` — step-by-step audit of contigs discarded or merged during the run.
+  - `final_report.html` (and `sphinx_report/`) — collapsible HTML report with search, index, summary tables, diagnostic warnings, plots, and provenance.
+  - `all_logs/` and `all_output_files_log_out.txt` — collected step logs and full file manifest.
+- **`0.Read_QC/`** — standalone read-level QC outputs (`seqkit` stats, `FastQC` reports, and `fastp` Illumina QC HTML/JSON; input reads are never trimmed or altered).
+- **`1.Filtering/`** — contigs passing the `-f` size threshold (`01.assembly.fa.gz`), contig-length distribution plots (`Contig_length_distribution*.pdf`), and `makeblastdb` logs.
+- **`2.MegaBLAST/`** — self-`BLAST+` (`megablast`) containment lists (`List.Contained.fofn`, `02.ListContained.txt`), short-read alignment logs (`bwa-mem3`), overlap-merging logs (`ILRA.findoverlaps_ver3.pl_log_out.txt`), and pre-/post-merge assemblies (`02.assembly.fa.gz`, `03.assembly.fa.gz`, `mergedseq_OUT.fasta.gz`, `contained_OUT.fasta.gz`, `notcovered_OUT.fasta.gz`).
+- **`3.ABACAS2/`** — reference-ordered sequences (`03b.assembly.fa.gz`), unplaced contig bin (`unplaced_abacasBin.fna.gz`), `act_tiling/` GFF placement tracks, `comp/` comparison files, and `launch_ACT.sh` for desktop Sanger ACT.
+- **`4.iCORN2/`** (or `4.pilon/` when `-p yes`) — per-iteration polished sequences (`ICORN2.03b.assembly.fa.*.gz`), per-iteration variant/correction summaries (`04.iCORN2.final_corrections.results.txt`), and mapping/GATK/`snp-o-matic` logs.
+- **`5.Circlator/`** — circularized organelle list (`List.circular_sequences.fofn`), reference-linked alignment archive (`Mapped.corrected.04.bam.cram`), post-circularization assembly (`05.assembly.fa.gz`), `Meryl`/`Winnowmap` logs, and `Out.Circ/` Circlator outputs.
+- **`6.Decontamination/`** — populated when `-m taxon`, `-m blast`, or `-m both` is selected (`Kraken2` `k2` report, `recentrifuge_contamination_report.html`, and/or `blast_filtering_for_Genbank_upload/` masking BED and BLAST/VecScreen outputs).
+- **`7.Stats/`** — GC and length summaries (`07.Contigs_GC_size.txt`, `07.assembly_stats_original_correction_ILRA.txt`), telomere audit (`07.TelomeresSummary.txt`, `07.TelomerContigs.txt`), Illumina coverage depth (`07.fastq_info_depth_IlluminaReads_assembly.txt`), `quast_results/`, `busco_results/`, `blobdir_results/`, `plotsr_results/`, `NGenomeSyn/`, and `tapestry_results/`.
+- **`QC_and_others/`** — TSV and `.xlsx` summary tables (`tables/01_*.tsv` through `09_*.tsv`), `plots/` (long-read length distributions and pipeline execution Gantt chart), `multiqc/multiqc_report.html`, unified `test_ILRA_QC_summary.pdf` (plus `test_ILRA_QC_commented.pdf` and `ai_insights/` when `-Lep` is configured), and self-contained offline browsers (`test_IGV_viewer.html`, `test_igv_session.xml`, `igvShinyApp.R`, and `test_ACT_viewer.html`).
+- **`provenance/`** — `run_parameters_latest.yaml` (reusable directly with `-options`), `run_history.tsv`, `step_times.tsv`, `tool_versions.txt`, `R_packages.txt`, `python_packages.txt`, and `reference_checksums.tsv`.

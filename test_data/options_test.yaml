@@ -1,10 +1,10 @@
 # ============================================================================
 # ILRA v2.0 Quick-Start YAML configuration for test_data (Pf2004 subset)
 # ============================================================================
-# Run from the ILRA root folder with:
-#   ./ILRA.sh -options test_data/options_test.yaml
+# Run from the ILRA root folder with Apptainer:
+#   apptainer exec --pwd "$PWD" -B "$PWD":"$PWD" ILRA.sif ILRA.sh -options test_data/options_test.yaml
 # Override any setting on the CLI, e.g.:
-#   ./ILRA.sh -options test_data/options_test.yaml -o /tmp/ilra_test_out -t 8
+#   apptainer exec --pwd "$PWD" -B "$PWD":"$PWD" ILRA.sif ILRA.sh -options test_data/options_test.yaml -o "$PWD/ilra_test_out" -t 8
 # ============================================================================
 
 assembly: "test_data/assembly_Pf_test.fasta"
