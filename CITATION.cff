@@ -3,8 +3,8 @@ message: "If you use ILRA, please cite the article below and the version/Zenodo 
 title: ILRA
 abstract: "Automatic improvement, contiguation, iterative homopolymer polishing, decontamination, circularization, and quality control of long-read genome assemblies."
 type: software
-version: 2.0.0
-date-released: "2026-12-04"
+version: 2.1.0
+date-released: "2026-12-14"
 license: GPL-3.0
 repository-code: "https://github.com/ThomasDOtto/ILRA"
 doi: 10.5281/zenodo.7516750

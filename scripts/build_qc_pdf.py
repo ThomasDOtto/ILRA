@@ -34,14 +34,17 @@ SYS_PROMPT = "\n".join(
 
 TABLE_SECTIONS = [
     ("03_assembly_step_progression.tsv", "Step-by-Step Assembly Progression", "Evaluate contig count reduction, N50 improvement, total assembly size stability, and gap statistics across ILRA steps."),
+    ("10_read_concordance_and_kmer_qc.tsv", "Read Concordance, Clonality & Meryl k=21 QV", "Evaluate short/long-read mapping %, consensus disagreements, mixed/heterozygous sites, unspanned vs. spanned clip hotspots, meryl k=21 Merqury QV, and assembly-to-kmer genome size ratio."),
     ("01_illumina_reads_qc.tsv", "Illumina Short-Read QC", "Evaluate paired-end Illumina read counts, Q30 percentage, GC content, and estimated genome sequencing depth."),
     ("02_long_reads_qc.tsv", "Long-Read Input QC", "Evaluate long-read count, read N50, median length, and sequencing coverage depth."),
+    ("02b_host_depletion.tsv", "Host-Read Depletion Summary", "Evaluate percentage of host DNA reads removed and target reads rescued before assembly finishing."),
     ("04_overlap_merging_audit.tsv", "Step 2b Overlap Merging Audit", "Evaluate candidate terminal overlaps vs. pairs passing Illumina depth validation and merged contigs."),
     ("05_polishing_iterations.tsv", "Step 4 Iterative Short-Read Polishing", "Evaluate SNP, insertion, and deletion corrections across polishing iterations and convergence."),
     ("07_exclusion_and_decontamination.tsv", "Contig Exclusions & Decontamination", "Evaluate contigs excluded for short size, containment, lack of coverage, or taxonomic/FCS contamination."),
     ("09_busco_comparison.tsv", "BUSCO Completeness (Pre- vs. Post-ILRA)", "Compare complete, fragmented, duplicated, and missing BUSCO orthologs before and after ILRA."),
+    ("11_proteome_orf_integrity.tsv", "Proteome & ORF Integrity (Pre- vs. Post-ILRA)", "Compare intact ORFs, exact 100%-identical proteins, frameshifts, and internal stops before and after ILRA."),
     ("08_quast_comparison.tsv", "QUAST Evaluation (Pre- vs. Post-ILRA)", "Compare genome fraction, duplication ratio, NGA50, mismatches, indels, and misassemblies."),
-    ("06_telomeres_and_organelles.tsv", "Telomere & Organelle Completeness", "Assess telomere-to-telomere (T2T) chromosomes, single-telomere scaffolds, and circularized organelles."),
+    ("06_telomeres_and_organelles.tsv", "Telomeres, Stoichiometry & Circularization", "Assess T2T chromosomes, per-contig depth vs. nuclear median, untrimmed terminal self-overlaps, and circularized organelles."),
 ]
 
 
@@ -129,7 +132,7 @@ def render_matplotlib_pages(outdir, name, do_ai):
     def add_table_slide(pdf_objs, title, headers, rows):
         fig, ax = plt.subplots(figsize=(11.69, 8.27))
         ax.axis("off")
-        ax.text(0.03, 0.94, f"ILRA v2.0 QC — {title} ({name})", fontsize=14, fontweight="bold", color="#1c3d5a", va="top", transform=ax.transAxes)
+        ax.text(0.03, 0.94, f"ILRA v2.1 QC — {title} ({name})", fontsize=14, fontweight="bold", color="#1c3d5a", va="top", transform=ax.transAxes)
         disp_rows = [[c[:38] + ("..." if len(c) > 38 else "") for c in (r + ["-"] * len(headers))[: len(headers)]] for r in rows[:22]]
         disp_hdr = [h[:28] for h in headers]
         tbl = ax.table(cellText=disp_rows, colLabels=disp_hdr, loc="upper center", bbox=[0.03, 0.06, 0.94, 0.83])
@@ -215,6 +218,15 @@ def render_matplotlib_pages(outdir, name, do_ai):
     timed_out = False
     client_failed = False
     ai_cards_added = 0
+    diag_md = os.path.join(outdir, "QC_and_others", "ai_insights", "diagnostics.ai_insight.md")
+    if pdf_ai is not None and os.path.isfile(diag_md):
+        with open(diag_md, "r", encoding="utf-8", errors="replace") as dfh:
+            dlines = [ln.strip() for ln in dfh if ln.strip()]
+        if len(dlines) > 1:
+            dbody = "\n".join(dlines[1:])
+            if not llm_common.is_degraded(dbody):
+                add_ai_card(pdf_ai, "Cross-Table Diagnostic Audit (All Steps)", dbody, {}, model or "LLM", "01..11_cross_table_digest")
+                ai_cards_added += 1
     for fname, sec_title, ai_prompt in TABLE_SECTIONS:
         tpath = os.path.join(tables_dir, fname)
         hdr, rws = read_tsv(tpath)

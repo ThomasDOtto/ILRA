@@ -148,7 +148,7 @@ if [ -n "$SPHINX_CMD" ]; then
 import os
 
 project = '${project_name}'
-author = 'ILRA v2.0'
+author = 'ILRA v2.1'
 extensions = []
 templates_path = ['_templates']
 exclude_patterns = ['_build', 'Thumbs.db', '.DS_Store', 'html', 'doctrees']
@@ -166,11 +166,11 @@ PYCONF
 	$SPHINX_CMD -M html . . &> sphinx.log || true
 	if [ -f "$path/sphinx_report/html/index.html" ]; then
 		# Make relative workspace links inside sphinx_report/html/index.html point cleanly up two levels (../../)
-		sed -i -E 's,(href|src)="(QC_and_others/|0\.Read_QC/|1\.Filtering/|2\.MegaBLAST/|3\.ABACAS2/|4\.iCORN2/|4\.pilon/|5\.Circlator/|6\.Decontamination/|7\.Stats/|provenance/|Excluded\.contigs\.fofn|[^"/]+\.ILRA\.fasta),\1="../../\2,g' "$path/sphinx_report/html/index.html"
+		sed -i -E 's,(href|src)="(QC_and_others/|0\.Read_QC/|1\.Filtering/|2\.MegaBLAST/|3\.ABACAS2/|4\.iCORN2/|4\.pilon/|4\.polypolish/|5\.Circlator/|6\.Decontamination/|7\.Stats/|provenance/|Excluded\.contigs\.fofn|[^"/]+\.ILRA\.fasta),\1="../../\2,g' "$path/sphinx_report/html/index.html"
 
 		# Create root-level final_report.html pointing Sphinx assets (_static, _downloads, _images, _sources, search, genindex) into sphinx_report/html/
 		cp "$path/sphinx_report/html/index.html" "$path/final_report.html"
-		sed -i -E 's,(href|src)="\.\./\.\./(QC_and_others/|0\.Read_QC/|1\.Filtering/|2\.MegaBLAST/|3\.ABACAS2/|4\.iCORN2/|4\.pilon/|5\.Circlator/|6\.Decontamination/|7\.Stats/|provenance/|Excluded\.contigs\.fofn|[^"/]+\.ILRA\.fasta),\1="\2,g' "$path/final_report.html"
+		sed -i -E 's,(href|src)="\.\./\.\./(QC_and_others/|0\.Read_QC/|1\.Filtering/|2\.MegaBLAST/|3\.ABACAS2/|4\.iCORN2/|4\.pilon/|4\.polypolish/|5\.Circlator/|6\.Decontamination/|7\.Stats/|provenance/|Excluded\.contigs\.fofn|[^"/]+\.ILRA\.fasta),\1="\2,g' "$path/final_report.html"
 		sed -i 's,href="_static/,href="sphinx_report/html/_static/,g' "$path/final_report.html"
 		sed -i 's,src="_static/,src="sphinx_report/html/_static/,g' "$path/final_report.html"
 		sed -i 's,href="_sources/,href="sphinx_report/html/_sources/,g' "$path/final_report.html"

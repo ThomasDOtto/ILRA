@@ -41,13 +41,13 @@ st$Label_Txt <- ifelse(st$Duration_Sec >= 120,
                        sprintf("%d s", round(st$Duration_Sec)))
 
 if (requireNamespace("ggplot2", quietly = TRUE)) {
-  suppressPackageStartupMessages(library(ggplot2))
+  suppressWarnings(suppressPackageStartupMessages(library(ggplot2)))
   plot_h <- max(4.0, 1.5 + nrow(st) * 0.55)
   p <- ggplot(st, aes(y = Display)) +
     geom_segment(aes(x = Start_Time, xend = End_Time, yend = Display, color = Display), linewidth = 6) +
     geom_text(aes(x = Start_Time + (End_Time - Start_Time) / 2, label = Label_Txt),
               size = 3.0, color = "#1f2937", fontface = "bold") +
-    labs(title = "ILRA v2.0 Pipeline Step Timing", subtitle = subtitle_txt, x = "Wall-clock time", y = "") +
+    labs(title = "ILRA Pipeline Step Timing", subtitle = subtitle_txt, x = "Wall-clock time", y = "") +
     theme_minimal(base_size = 11) +
     theme(legend.position = "none",
           plot.title = element_text(hjust = 0.5, face = "bold"),

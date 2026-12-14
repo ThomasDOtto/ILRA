@@ -156,6 +156,22 @@ def _rejects_sampling(exc):
 _MODEL_CACHE = {}
 
 
+def normalize_chat_endpoint(endpoint):
+    """Normalize bare host:port or .../v1 base URLs to .../v1/chat/completions."""
+    if not endpoint:
+        return endpoint
+    raw = endpoint.strip()
+    parsed = urllib.parse.urlparse(raw)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return raw
+    path = (parsed.path or "").rstrip("/")
+    if not path:
+        path = "/v1/chat/completions"
+    elif path in ("/v1", "/api/v1"):
+        path = path + "/chat/completions"
+    return urllib.parse.urlunparse((parsed.scheme, parsed.netloc, path, parsed.params, parsed.query, parsed.fragment))
+
+
 def _build_opener(endpoint):
     parsed = urllib.parse.urlparse(endpoint or "")
     if (parsed.hostname or "").lower() in ("localhost", "127.0.0.1", "::1"):
@@ -236,6 +252,7 @@ def resolve_model(endpoint, requested_model, api_key=""):
 
 def chat_completion(endpoint, model, api_key, messages, timeout=300):
     global _sampling_accepted
+    endpoint = normalize_chat_endpoint(endpoint)
     model = resolve_model(endpoint, model, api_key=api_key)
     if _sampling_accepted:
         try:
@@ -328,14 +345,16 @@ def _chat_completion(endpoint, model, api_key, messages, timeout, sampling):
 
 def secret_values(endpoint=None, api_key=None):
     vals = set()
-    for v in (endpoint, api_key):
+    norm_ep = normalize_chat_endpoint(endpoint) if endpoint else endpoint
+    for v in (endpoint, norm_ep, api_key):
         if v and v != "dummy" and len(v) >= 4:
             vals.add(v)
     if endpoint:
-        m = re.match(r"^\w+://([^/]+)", endpoint)
+        m = re.match(r"^(\w+://([^/]+))", endpoint.strip())
         if m:
             vals.add(m.group(1))
-            host = m.group(1).rsplit("@", 1)[-1]
+            vals.add(m.group(2))
+            host = m.group(2).rsplit("@", 1)[-1]
             host = host[1:].split("]", 1)[0] if host.startswith("[") else host.rsplit(":", 1)[0]
             if len(host) >= 4 and host.lower() not in ("localhost", "http", "https"):
                 vals.add(host)

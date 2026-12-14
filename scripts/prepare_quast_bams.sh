@@ -184,12 +184,22 @@ build_combined_target_bam() {
 
 	if [ -f "$sr_bam" ] && [ -f "$lr_bam" ]; then
 		samtools merge -f -@ "$threads" -O "bam,level=1" --write-index "${out_bam}##idx##${out_bam}.bai" "$sr_bam" "$lr_bam"
-		rm -f "$sr_bam" "$lr_bam"
+		if [ "$tag" != "post" ]; then
+			rm -f "$sr_bam" "$lr_bam"
+		fi
 	elif [ -f "$sr_bam" ]; then
-		mv -f "$sr_bam" "$out_bam"
+		if [ "$tag" == "post" ]; then
+			cp -f "$sr_bam" "$out_bam"
+		else
+			mv -f "$sr_bam" "$out_bam"
+		fi
 		samtools index -@ "$threads" "$out_bam"
 	elif [ -f "$lr_bam" ]; then
-		mv -f "$lr_bam" "$out_bam"
+		if [ "$tag" == "post" ]; then
+			cp -f "$lr_bam" "$out_bam"
+		else
+			mv -f "$lr_bam" "$out_bam"
+		fi
 		samtools index -@ "$threads" "$out_bam"
 	fi
 }

@@ -85,7 +85,8 @@ write_provenance() {
 			"bwa-mem3|bwa-mem3 version" "bwa-mem2|bwa-mem2 version" "bwa|bwa" \
 			"bowtie2|bowtie2 --version" "samtools|samtools --version" "bcftools|bcftools --version" "bedtools|bedtools --version" \
 			"minimap2|minimap2 --version" "winnowmap|winnowmap --version" "meryl|meryl --version" \
-			"nucmer|nucmer --version" "circlator|circlator version" "SPAdes|spades.py --version" "canu|canu -version" "pilon|pilon --version" \
+			"nucmer|nucmer --version" "circlator|circlator version" "SPAdes|spades.py --version" "canu|canu -version" "pilon|pilon --version" "polypolish|polypolish --version" \
+			"miniprot|miniprot --version" "prodigal|prodigal -v" \
 			"k2|k2 --version" "kraken2|kraken2 --version" "Recentrifuge|rcf --version" "taxonkit|taxonkit version" \
 			"seqkit|seqkit version" "seqtk|seqtk" "fastq-dl|fastq-dl --version" \
 			"fastp|fastp --version" "FastQC|fastqc --version" "MultiQC|multiqc --version" \
@@ -121,7 +122,7 @@ write_provenance() {
 	# 2. Input checksums in parallel across distinct input files
 	local _cs_tmp _cidx=0 f
 	_cs_tmp=$(mktemp -d "${TMPDIR:-/tmp}/ilra_cs.XXXXXX")
-	for f in "$assembly" "$reference" "$gff_file" "$corrected_reads" "$raw_long_reads" \
+	for f in "$assembly" "$reference" "$gff_file" "${ref_proteome:-}" "${host_reference:-}" "$corrected_reads" "$raw_long_reads" \
 		"${illumina_reads:+${illumina_reads}_1.fastq.gz}" "${illumina_reads:+${illumina_reads}_2.fastq.gz}"; do
 		[ -n "$f" ] && [ -f "$f" ] || continue
 		_cidx=$((_cidx + 1))

@@ -1,5 +1,5 @@
 # ============================================================================
-# ILRA v2.0 configuration template
+# ILRA v2.1 configuration template
 # ============================================================================
 # Copy this file and adjust the values for your assembly finishing run.
 # Run with: ILRA.sh -options your_config.yaml
@@ -18,6 +18,9 @@ raw_long_reads: ""                     # Optional raw long reads (.fasta/.fastq[
 long_reads_technology: "pb"            # Long-read sequencing platform ('pb' for PacBio or 'ont' for Oxford Nanopore)
 reference: ""                          # Reference genome FASTA (optional; skips Step 3 ABACAS2 & reference-guided QC if empty)
 gff_file: ""                           # Reference gene annotation GFF/BED for Step 7 QUAST gene discovery (optional)
+ref_proteome: ""                       # Optional reference protein FASTA (.faa[.gz]) for Step 7 miniprot ORF/frameshift audit
+host_reference: ""                     # Optional host genome FASTA (.fa/.fasta[.gz]) to deplete host reads after Step 0 QC
+host_min_aligned_frac: "0.25"          # Minimum read length fraction aligned to host_reference to classify as host DNA (default '0.25')
 taxon_id: "5820"                       # NCBI Taxon ID or scientific name (default: '5820', Plasmodium)
 mode: "light"                          # Step 6 decontamination mode: 'light' (skip, default), 'taxon' (Kraken2), 'blast' (NCBI FCS), or 'both'
 databases: ""                          # Folder holding Kraken2 / NCBI FCS BLAST databases (defaults to <ILRA_dir>/databases)
@@ -32,7 +35,9 @@ qc_reads: "yes"                        # Run standalone read-QC-only stats on Il
 # === Step 1: Contig Size Filtering & Header Sanitization ===
 filter_contig_size: 5000               # Minimum contig length (bp) retained in Step 1 (discarded contigs logged in Excluded.contigs.fofn)
 
-# === Step 2a & 2b: Self-MegaBLAST (BLAST+) Containment & Overlap Merging ===
+# === Step 2a & 2b: Self-Alignment Containment & Overlap Merging ===
+step2a_engine: "auto"                  # Step 2a self-alignment engine: 'auto' (BLAST+ < step2a_auto_mb, minimap2 >= step2a_auto_mb), 'blast', or 'minimap2'
+step2a_auto_mb: 100                    # Assembly size threshold (Mbp) where step2a_engine='auto' switches to minimap2 -x asm5 (default 100; 0 = always blast)
 megablast_word_size: 40                # BLAST+ (-task megablast) exact seed word size (-word_size, default 40)
 megablast_evalue: "1e-80"              # BLAST+ (-task megablast) E-value cutoff (-evalue, default '1e-80')
 megablast_dust: "no"                   # Enable BLAST+ DUST low-complexity filter ('no' -> -dust no -soft_masking false, default; 'yes' -> -dust yes)
@@ -62,8 +67,10 @@ abacas_word_size: 20                   # MUMmer4 anchor word length (-l) in Step
 abacas_split_contigs: 0                # Allow ABACAS2 to split chimeric/rearranged contigs (0 = no, default; 1 = yes)
 abacas_gap_size: 100                   # Number of 'N' bases inserted between adjacent non-overlapping contigs on scaffolds (default 100)
 
-# === Step 4: Iterative Short-Read Polishing (iCORN2 or Pilon) ===
-pilon: "no"                            # Polisher engine: 'no' = iCORN2 (GATK/bcftools + native-.fastq.gz SNP-o-matic, default), 'yes' = Pilon
+# === Step 4: Iterative Short-Read Polishing (iCORN2, Pilon, or Polypolish) ===
+pilon: "no"                            # Legacy polisher toggle: 'no' = iCORN2 (default), 'yes' = Pilon (or set polisher_engine below)
+polisher_engine: ""                    # Polisher engine override: 'icorn2' (default), 'pilon', or 'polypolish' (repeat-aware all-alignments pileup)
+polishing_guard: "warn"                # Pre-Step-4 read-vs-assembly divergence guard ('warn' [default], 'abort' on mismatch/swap, or 'off')
 polisher_caller: "gatk"                # iCORN2 variant caller: 'gatk' (bundled iCORN2 GenomeAnalysisTK.jar v2.0-35, default) or 'bcftools' (C/htslib haploid caller)
 step4_aligner: "bowtie2"               # Step 4 short-read aligner: 'bowtie2' (default, exact iCORN2 sensitivity) or 'bwa-mem3' (fast SIMD)
 step4_reorder: "no"                    # Pass --reorder to Bowtie2 for strict thread-count-invariant BAM record ordering ('no' [default] or 'yes')
@@ -82,6 +89,8 @@ pilon_fix: "all"                       # Pilon --fix categories when pilon='yes'
 
 # === Step 5: Organelle / Plasmid Circularization (Meryl + Winnowmap + Circlator) ===
 seq_circularize: "MT|M76611|API"       # Extended regex matching contig names to circularize (e.g. mitochondrion/apicoplast)
+step5_trim_overlaps: "yes"             # Trim terminal self-overlaps (500 bp-200 kb) & tandem concatemers ('yes' = target contigs fallback, 'all' = all contigs, 'no')
+step5_rotate_origin: "no"              # Rotate circularized contigs to canonical start ('no' [default], 'reference', 'dnaa', or 'auto')
 step5_bait_organelles: "yes"           # Fast 2-stage competitive organelle read baiting before whole-assembly Winnowmap ('yes' [default] or 'no')
 step5_max_depth: 250                   # Max organelle read depth (X) passed to Circlator, retaining longest reads (250 default; 0 = uncapped)
 winnowmap_kmer: 15                     # Meryl k-mer size used to weight repetitive k-mers for Winnowmap in Step 5 (default 15)
@@ -96,6 +105,7 @@ kraken2_use_daemon: "yes"              # Use Kraken2 >=2.17.1 'k2 classify --use
 kraken2_keep_daemon: "no"              # Keep the background k2 daemon running after Step 6 for subsequent runs on the same node ('yes' or 'no')
 kraken2_confidence: "0.0"              # Kraken2 --confidence threshold in [0.0, 1.0] (default '0.0')
 kraken2_keep_unclassified: "no"        # Retain Kraken2 unclassified contigs alongside target-taxon contigs ('yes' or 'no')
+kraken2_protect_evidence: "warn"       # Multi-evidence nuclear guard for Kraken2 exclusions ('warn' [default: flag telomere/ref contigs], 'yes' [rescue], or 'no')
 
 # === Step 7: Assembly Evaluation, Telomeres, Synteny, Storage Tidying & Sphinx Report ===
 quality_assessment: "yes"              # Execute Step 7 comprehensive QC, MultiQC, QC PDF, IGV session, and Sphinx final_report.html ('yes' or 'no')
@@ -113,6 +123,8 @@ tidy_report_files: "yes"               # Deduplicate sphinx_report/html via hard
 step7_reuse_bams: "yes"                # Pre-align reads once via bwa-mem3 + minimap2 and pass --bam/--ref-bam to QUAST ('yes' [default] or 'no')
 step7_max_depth: 50                    # Evaluation-only read depth cap (X) for Step 7 QUAST alignments (50 default, matching Tapestry; 0 = uncapped)
 step7_parallel: "yes"                  # Run independent Step 7 QC branches (QUAST+Tapestry || BUSCO+BlobTools || Synteny) concurrently ('yes' [default] or 'no')
+step7_read_concordance: "yes"          # Audit short/long-read concordance (sr_errors, mixed het sites, lr_SV, spanned vs unspanned clip breaks) ('yes' or 'no')
+step7_kmer_qv: "yes"                   # Compute reference-free meryl k=21 Merqury consensus QV, completeness %, and k-mer genome size ('yes' or 'no')
 compression_level: 6                   # Compression level (1=fastest to 9=smallest) for BAMs, fastq-dl downloads, and pigz ('6' default)
 
 # === Performance & Resource Limits ===
@@ -130,5 +142,5 @@ llm_model: ""                          # Model identifier served at llm_endpoint
 llm_api_key: ""                        # Optional Bearer API key (defaults to 'dummy' for local servers; redacted from all outputs)
 llm_context_window: ""                 # Optional context window in tokens (e.g. '128000')
 multiqc_ai_args: "--per-section --builtin"  # Flags passed to scripts/multiqc_ai.py for MultiQC AI summaries
-ai_insights: "all"                     # Comma-separated Sphinx AI insight sections ('all', 'no', or subset of: reads_qc,multiqc,overlaps,polishing,decontamination,final_qc)
+ai_insights: "all"                     # Comma-separated Sphinx AI insight sections ('all', 'no', or subset of: diagnostics,reads_qc,multiqc,overlaps,polishing,decontamination,final_qc)
 ai_qc_pdf: "yes"                       # Interleave A4 landscape AI commentary slides into <name>_ILRA_QC_commented.pdf when llm_endpoint is set ('yes' or 'no')

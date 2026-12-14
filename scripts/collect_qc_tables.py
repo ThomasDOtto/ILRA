@@ -7,6 +7,13 @@ import gzip
 import os
 import re
 import shutil
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    import circularize_direct
+except Exception:
+    circularize_direct = None
 
 
 def compute_fasta_metrics(path):
@@ -82,7 +89,7 @@ def compute_fasta_metrics(path):
 def write_tsv(path, fieldnames, rows):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=fieldnames, delimiter="\t")
+        w = csv.DictWriter(fh, fieldnames=fieldnames, delimiter="\t", lineterminator="\n")
         w.writeheader()
         for r in rows:
             w.writerow(r)
@@ -97,6 +104,7 @@ def build_progression_table(outdir, name, orig_assembly):
         ("03_ABACAS2_Ordered", os.path.join(outdir, "3.ABACAS2", "03b.assembly.fa")),
         ("04_Polished", os.path.join(outdir, "4.iCORN2", "04.assembly.fa")),
         ("04_Polished_Pilon", os.path.join(outdir, "4.pilon", "04.assembly.fa")),
+        ("04_Polished_Polypolish", os.path.join(outdir, "4.polypolish", "04.assembly.fa")),
         ("05_Circularized", os.path.join(outdir, "5.Circlator", "05.assembly.fa")),
         ("06_Final_ILRA", os.path.join(outdir, f"{name}.ILRA.fasta")),
     ]
@@ -164,8 +172,29 @@ def build_polishing_table(outdir):
                 "Total_Corrections": tot["SNP"] + tot["INS"] + tot["DEL"],
             })
     else:
+        pp_file = os.path.join(outdir, "4.polypolish", "04.polypolish.final_corrections.results.txt")
+        if not os.path.isfile(pp_file):
+            pp_file = os.path.join(outdir, "7.Stats", "07.polypolish.final_corrections.results.txt")
+        if os.path.isfile(pp_file):
+            with open(pp_file, "r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    parts = line.split("\t")
+                    if len(parts) >= 5:
+                        it, snp, ins, dl, tot_c = parts[0], int(parts[1]), int(parts[2]), int(parts[3]), int(parts[4])
+                        rows.append({
+                            "Engine": "Polypolish",
+                            "Iteration": it,
+                            "SNPs": snp,
+                            "Insertions": ins,
+                            "Deletions": dl,
+                            "Heterozygous_Positions": 0,
+                            "Total_Corrections": tot_c,
+                        })
         pilon_dir = os.path.join(outdir, "4.pilon")
-        if os.path.isdir(pilon_dir):
+        if not rows and os.path.isdir(pilon_dir):
             tot_snp = tot_ins = tot_del = 0
             for entry in sorted(os.listdir(pilon_dir)):
                 if not entry.startswith("iter_"):
@@ -217,6 +246,39 @@ def build_polishing_table(outdir):
         )
 
 
+def strip_ilra_affixes(seq_id, name):
+    """Map formatted final header (<name>[_with_ref]_<orig>_<len>) back to pre-Step-6 <orig>."""
+    s = seq_id
+    for pref in (f"{name}_with_ref_", f"{name}_"):
+        if s.startswith(pref):
+            s = s[len(pref) :]
+            break
+    s = re.sub(r"_[0-9]+$", "", s)
+    return s
+
+
+def load_contig_depths(outdir):
+    dpath = os.path.join(outdir, "7.Stats", "contig_read_depths.tsv")
+    out = {}
+    if os.path.isfile(dpath):
+        with open(dpath, "r", encoding="utf-8", errors="replace") as fh:
+            for r in csv.DictReader(fh, delimiter="\t", lineterminator="\n"):
+                out[r["Sequence_ID"]] = r
+    return out
+
+
+def load_kraken_contig_taxa(outdir):
+    kpath = os.path.join(outdir, "6.Decontamination", "kraken2_output.txt")
+    taxa = {}
+    if os.path.isfile(kpath):
+        with open(kpath, "r", encoding="utf-8", errors="replace") as fh:
+            for ln in fh:
+                cols = ln.rstrip("\n").split("\t")
+                if len(cols) >= 3:
+                    taxa[cols[1].split()[0]] = cols[2].strip()
+    return taxa
+
+
 def build_telomeres_table(outdir, name):
     final_fa = os.path.join(outdir, f"{name}.ILRA.fasta")
     if not os.path.isfile(final_fa):
@@ -248,6 +310,42 @@ def build_telomeres_table(outdir, name):
                 if line.strip():
                     circ_set.add(line.strip())
 
+    depth_map = load_contig_depths(outdir)
+    kraken_map = load_kraken_contig_taxa(outdir)
+
+    def make_row(cid, seq_str):
+        su = seq_str.upper()
+        n_cnt = su.count("N")
+        acgt = max(1, len(su) - n_cnt)
+        gc = 100.0 * (su.count("G") + su.count("C")) / acgt
+        hl = "yes" if cid in left_set else "no"
+        hr = "yes" if cid in right_set else "no"
+        raw_cid = strip_ilra_affixes(cid, name)
+        is_circ = "yes" if (raw_cid in circ_set or any(c in cid for c in circ_set)) else "no"
+        d_info = depth_map.get(cid, {})
+        ovl_bp = 0
+        if circularize_direct is not None and len(seq_str) >= 1000:
+            try:
+                ovl_bp, _ = circularize_direct.detect_terminal_self_overlap(seq_str, min_ovl=500, max_window=200000)
+            except Exception:
+                ovl_bp = 0
+        ktax = kraken_map.get(cid) or kraken_map.get(raw_cid) or "-"
+        return {
+            "Sequence_ID": cid,
+            "Length_bp": len(seq_str),
+            "GC_pct": f"{gc:.2f}",
+            "N_bases": n_cnt,
+            "Left_Telomere": hl,
+            "Right_Telomere": hr,
+            "Both_Ends_T2T": "yes" if (hl == "yes" and hr == "yes") else "no",
+            "Circularized_Target": is_circ,
+            "Mean_ShortRead_Depth_x": d_info.get("Mean_ShortRead_Depth_x", "NA"),
+            "Mean_LongRead_Depth_x": d_info.get("Mean_LongRead_Depth_x", "NA"),
+            "Depth_vs_Median": d_info.get("Depth_vs_Median", "NA"),
+            "Terminal_Self_Overlap_bp": ovl_bp,
+            "Kraken2_Taxon": ktax,
+        }
+
     rows = []
     cur_id = None
     cur_seq = []
@@ -255,51 +353,31 @@ def build_telomeres_table(outdir, name):
         for line in fh:
             if line.startswith(">"):
                 if cur_id is not None:
-                    s = "".join(cur_seq)
-                    su = s.upper()
-                    n_cnt = su.count("N")
-                    acgt = max(1, len(su) - n_cnt)
-                    gc = 100.0 * (su.count("G") + su.count("C")) / acgt
-                    hl = "yes" if cur_id in left_set else "no"
-                    hr = "yes" if cur_id in right_set else "no"
-                    is_circ = "yes" if any(c in cur_id for c in circ_set) else "no"
-                    rows.append({
-                        "Sequence_ID": cur_id,
-                        "Length_bp": len(s),
-                        "GC_pct": f"{gc:.2f}",
-                        "N_bases": n_cnt,
-                        "Left_Telomere": hl,
-                        "Right_Telomere": hr,
-                        "Both_Ends_T2T": "yes" if (hl == "yes" and hr == "yes") else "no",
-                        "Circularized_Target": is_circ,
-                    })
+                    rows.append(make_row(cur_id, "".join(cur_seq)))
                 cur_id = line[1:].strip().split()[0]
                 cur_seq = []
             else:
                 cur_seq.append(line.strip())
         if cur_id is not None:
-            s = "".join(cur_seq)
-            su = s.upper()
-            n_cnt = su.count("N")
-            acgt = max(1, len(su) - n_cnt)
-            gc = 100.0 * (su.count("G") + su.count("C")) / acgt
-            hl = "yes" if cur_id in left_set else "no"
-            hr = "yes" if cur_id in right_set else "no"
-            is_circ = "yes" if any(c in cur_id for c in circ_set) else "no"
-            rows.append({
-                "Sequence_ID": cur_id,
-                "Length_bp": len(s),
-                "GC_pct": f"{gc:.2f}",
-                "N_bases": n_cnt,
-                "Left_Telomere": hl,
-                "Right_Telomere": hr,
-                "Both_Ends_T2T": "yes" if (hl == "yes" and hr == "yes") else "no",
-                "Circularized_Target": is_circ,
-            })
+            rows.append(make_row(cur_id, "".join(cur_seq)))
     if rows:
         write_tsv(
             os.path.join(outdir, "QC_and_others", "tables", "06_telomeres_and_organelles.tsv"),
-            ["Sequence_ID", "Length_bp", "GC_pct", "N_bases", "Left_Telomere", "Right_Telomere", "Both_Ends_T2T", "Circularized_Target"],
+            [
+                "Sequence_ID",
+                "Length_bp",
+                "GC_pct",
+                "N_bases",
+                "Left_Telomere",
+                "Right_Telomere",
+                "Both_Ends_T2T",
+                "Circularized_Target",
+                "Mean_ShortRead_Depth_x",
+                "Mean_LongRead_Depth_x",
+                "Depth_vs_Median",
+                "Terminal_Self_Overlap_bp",
+                "Kraken2_Taxon",
+            ],
             rows,
         )
 
@@ -341,6 +419,21 @@ def build_exclusion_and_decontam_table(outdir):
                     masked_bp += max(0, int(p[2]) - int(p[1]))
         rows.append({"Category": "NCBI FCS BLAST/VecScreen masked intervals", "Count": masked_iv})
         rows.append({"Category": "NCBI FCS BLAST/VecScreen masked bases (bp)", "Count": masked_bp})
+
+    k2_guard = os.path.join(outdir, "6.Decontamination", "kraken2_evidence_guard.tsv")
+    if os.path.isfile(k2_guard):
+        rescued_n = 0
+        warn_n = 0
+        with open(k2_guard, "r", encoding="utf-8", errors="replace") as fh:
+            for r in csv.DictReader(fh, delimiter="\t", lineterminator="\n"):
+                if r.get("Action") == "rescued":
+                    rescued_n += 1
+                else:
+                    warn_n += 1
+        if rescued_n > 0:
+            rows.append({"Category": "Kraken2 contigs rescued by nuclear telomere/reference evidence (-Kpr yes)", "Count": rescued_n})
+        if warn_n > 0:
+            rows.append({"Category": "WARNING: Kraken2-excluded contigs carrying telomere/reference evidence (-Kpr warn)", "Count": warn_n})
 
     if rows:
         write_tsv(
@@ -401,11 +494,85 @@ def copy_quast_and_busco_tables(outdir):
         )
 
 
+def build_concordance_and_kmer_table(outdir, name, reference=""):
+    rows = []
+    final_fa = os.path.join(outdir, f"{name}.ILRA.fasta")
+    asm_m = compute_fasta_metrics(final_fa) if os.path.isfile(final_fa) else None
+    ref_m = compute_fasta_metrics(reference) if (reference and os.path.isfile(reference)) else None
+
+    if asm_m and ref_m and ref_m["Total_bp"] > 0:
+        sz_ratio = asm_m["Total_bp"] / float(ref_m["Total_bp"])
+        gc_diff = float(asm_m["GC_pct"]) - float(ref_m["GC_pct"])
+        sz_st = "NOTE" if (sz_ratio < 0.70 or sz_ratio > 1.40) else "OK"
+        gc_st = "WARNING" if abs(gc_diff) > 5.0 else "OK"
+        rows.append({
+            "Metric": "Reference_Genome_Baseline",
+            "Value": f"{ref_m['Total_bp']:,} bp ({ref_m['Sequences']} seqs, GC {ref_m['GC_pct']}%)",
+            "Status": "OK",
+            "Notes": os.path.basename(reference),
+        })
+        rows.append({
+            "Metric": "Assembly_to_Reference_Size_Ratio",
+            "Value": f"{sz_ratio:.2f}x ({asm_m['Total_bp']:,} vs {ref_m['Total_bp']:,} bp)",
+            "Status": sz_st,
+            "Notes": "Ratio >>1.4x with low BUSCO duplication suggests repeat expansion vs collapsed short-read ref; high BUSCO dup suggests haplotigs",
+        })
+        rows.append({
+            "Metric": "Assembly_minus_Reference_GC_pct",
+            "Value": f"{gc_diff:+.2f}% ({asm_m['GC_pct']}% vs {ref_m['GC_pct']}%)",
+            "Status": gc_st,
+            "Notes": "|delta GC| > 5% warrants checking for foreign contigs or AT/GC-biased repeat expansion",
+        })
+
+    hd_tsv = os.path.join(outdir, "0.Read_QC", "host_depletion_summary.tsv")
+    if os.path.isfile(hd_tsv):
+        with open(hd_tsv, "r", encoding="utf-8", errors="replace") as fh:
+            for r in csv.DictReader(fh, delimiter="\t", lineterminator="\n"):
+                pct = float(r.get("Host_Removed_pct", "0") or 0)
+                rows.append({
+                    "Metric": f"Host_Depleted_{r['Library']}_pct",
+                    "Value": f"{pct:.2f}% ({r['Host_Removed_Reads']}/{r['Total_Reads']} removed, {r['Rescued_Target_Reads']} rescued)",
+                    "Status": "NOTE" if pct >= 50.0 else "OK",
+                    "Notes": f"Host alignment cutoff >= {r.get('Min_Aligned_Frac', '0.25')}",
+                })
+
+    pg_tsv = os.path.join(outdir, "QC_and_others", "tables", "05b_polishing_guard.tsv")
+    if os.path.isfile(pg_tsv):
+        with open(pg_tsv, "r", encoding="utf-8", errors="replace") as fh:
+            for r in csv.DictReader(fh, delimiter="\t", lineterminator="\n"):
+                rows.append({
+                    "Metric": "Pre_Polishing_Divergence_Guard",
+                    "Value": f"mapped={r['Mapped_pct']}%, subst_div={r['Substitution_Divergence_pct']}%, uncov_asm={r['Uncovered_Assembly_pct']}%",
+                    "Status": r.get("Status", "OK"),
+                    "Notes": r.get("Assessment", ""),
+                })
+
+    for sub in ("read_concordance_metrics.tsv", "kmer_qv_metrics.tsv"):
+        sp = os.path.join(outdir, "7.Stats", sub)
+        if os.path.isfile(sp):
+            with open(sp, "r", encoding="utf-8", errors="replace") as fh:
+                for r in csv.DictReader(fh, delimiter="\t", lineterminator="\n"):
+                    rows.append({
+                        "Metric": r.get("Metric", ""),
+                        "Value": r.get("Value", ""),
+                        "Status": r.get("Status", "OK"),
+                        "Notes": r.get("Notes", ""),
+                    })
+
+    if rows:
+        write_tsv(
+            os.path.join(outdir, "QC_and_others", "tables", "10_read_concordance_and_kmer_qc.tsv"),
+            ["Metric", "Value", "Status", "Notes"],
+            rows,
+        )
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--outdir", required=True)
     ap.add_argument("--name", required=True)
     ap.add_argument("--orig-assembly", required=True)
+    ap.add_argument("--reference", default="")
     args = ap.parse_args()
 
     build_progression_table(args.outdir, args.name, args.orig_assembly)
@@ -413,6 +580,7 @@ def main():
     build_telomeres_table(args.outdir, args.name)
     build_exclusion_and_decontam_table(args.outdir)
     copy_quast_and_busco_tables(args.outdir)
+    build_concordance_and_kmer_table(args.outdir, args.name, args.reference)
 
 
 if __name__ == "__main__":

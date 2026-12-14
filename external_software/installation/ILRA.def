@@ -114,10 +114,10 @@ dependencies:
 ENVYAML
 
     micromamba install -y -n base -f "$TMPDIR/ilra_v2_env.yml"
-    # Install bwa-mem3>=0.18.0, samtools>=1.25, bcftools>=1.25, htslib>=1.25, and blast>=2.17.0 into an isolated prefix
+    # Install bwa-mem3>=0.18.0, polypolish>=0.7.1, samtools>=1.25, bcftools>=1.25, htslib>=1.25, and blast>=2.17.0 into an isolated prefix
     # (bypasses augustus/pysam libhts<1.24 and quast blast<2.17 conda pins in /opt/conda while avoiding duplicate BLAST packages)
     micromamba create -y -p /opt/bwa-mem3 -c conda-forge -c bioconda \
-        "bwa-mem3>=0.18.0" "samtools>=1.25" "bcftools>=1.25" "htslib>=1.25" "blast>=2.17.0"
+        "bwa-mem3>=0.18.0" "polypolish>=0.7.1" "samtools>=1.25" "bcftools>=1.25" "htslib>=1.25" "blast>=2.17.0"
     export PATH="/opt/conda/bin:$PATH"
 
     # Install igv-reports and lightweight headless BlobToolKit (native Rust blobtk renderer, without Selenium/WebDriver bloat)
@@ -288,7 +288,7 @@ PY_PATCHES
     rm -rf /opt/NGenomeSyn/Example /opt/NGenomeSyn/Manual* /opt/NGenomeSyn/*.pdf
 
     # --------------------------------------------------------------------------
-    # 5. ILRA v2.0 Pipeline Checkout & Patched 64-bit zlib SNP-o-matic Build
+    # 5. ILRA Pipeline Checkout & Patched 64-bit zlib SNP-o-matic Build
     # --------------------------------------------------------------------------
     pipeline_repo="{{ ILRA_REPO }}"
     pipeline_ref="{{ ILRA_REF }}"
@@ -365,8 +365,8 @@ FIND_PRUNE
     done
     micromamba clean --all --yes || true
 
-    # Symlink upgraded HTSlib 1.25 & BLAST+ 2.17.0 binaries from /opt/bwa-mem3 into /opt/conda/bin and /usr/local/bin
-    for _ub in bwa-mem3 samtools bcftools bgzip tabix htsfile \
+    # Symlink upgraded HTSlib 1.25, Polypolish & BLAST+ 2.17.0 binaries from /opt/bwa-mem3 into /opt/conda/bin and /usr/local/bin
+    for _ub in bwa-mem3 polypolish samtools bcftools bgzip tabix htsfile \
         blastn makeblastdb tblastx tblastn blastp blastx blastdbcmd \
         rpsblast rpstblastn makeprofiledb windowmasker dustmasker segmasker convert2blastmask blast_formatter; do
         if [ -e "/opt/bwa-mem3/bin/$_ub" ]; then
@@ -384,7 +384,7 @@ import glob, os, re, shutil, subprocess, zipfile
 bwa3_bins = [
     f"/opt/bwa-mem3/bin/{b}"
     for b in (
-        "bwa-mem3", "samtools", "bcftools", "bgzip", "tabix", "htsfile",
+        "bwa-mem3", "polypolish", "samtools", "bcftools", "bgzip", "tabix", "htsfile",
         "blastn", "makeblastdb", "tblastx", "tblastn", "blastp", "blastx",
         "blastdbcmd", "rpsblast", "rpstblastn", "makeprofiledb",
         "windowmasker", "dustmasker", "segmasker", "convert2blastmask", "blast_formatter",
@@ -500,6 +500,10 @@ SLIM_RUNTIME
     multiqc --version >/dev/null
     blastn -version | head -1 | grep -q '2\.17'
     (bwa-mem3 2>&1 || true) | grep -qi 'Usage'
+    polypolish --version >/dev/null
+    miniprot --version >/dev/null
+    prodigal -v >/dev/null 2>&1
+    meryl --version >/dev/null 2>&1
     bowtie2 --version >/dev/null
     samtools --version | head -1 | grep -q '1\.25'
     printf '>c1\nACGT\n' | samtools dict - >/dev/null
@@ -525,7 +529,8 @@ SLIM_RUNTIME
             "bwa-mem3|bwa-mem3 version" "bwa-mem2|bwa-mem2 version" "bwa|bwa" \
             "bowtie2|bowtie2 --version" "samtools|samtools --version" "bcftools|bcftools --version" "bedtools|bedtools --version" \
             "minimap2|minimap2 --version" "winnowmap|winnowmap --version" "meryl|meryl --version" \
-            "nucmer|nucmer --version" "circlator|circlator version" "SPAdes|spades.py --version" "canu|canu -version" "pilon|pilon --version" \
+            "nucmer|nucmer --version" "circlator|circlator version" "SPAdes|spades.py --version" "canu|canu -version" "pilon|pilon --version" "polypolish|polypolish --version" \
+            "miniprot|miniprot --version" "prodigal|prodigal -v" \
             "k2|k2 --version" "kraken2|kraken2 --version" "Recentrifuge|rcf --version" "taxonkit|taxonkit version" \
             "seqkit|seqkit version" "seqtk|seqtk" "fastq-dl|fastq-dl --version" \
             "fastp|fastp --version" "FastQC|fastqc --version" "MultiQC|multiqc --version" \
@@ -549,6 +554,8 @@ SLIM_RUNTIME
     export PYTHONNOUSERSITE=1
     export R_LIBS_USER="-"
     export R_LIBS=""
+    export FONTCONFIG_PATH="/opt/conda/etc/fonts"
+    export FONTCONFIG_FILE="/opt/conda/etc/fonts/fonts.conf"
     export ICORN2_JAVA7="/opt/jdk7/bin/java"
     export AUGUSTUS_CONFIG_PATH="/opt/conda/config"
     export PERL5LIB="/ILRA/external_software/ABACAS2:/ILRA/external_software/iCORN2"

@@ -3,11 +3,15 @@
 # License: GNU General Public License v3.0
 # https://github.com/ThomasDOtto/ILRA
 
-########## ILRA v2.0
+########## ILRA v2.1
 base64 -d <<<"H4sIAAAAAAAAA7VVyUoEMRC95yvq5ChoR+YbPIkgiHgK1HjTg8zB8SL18aa2LE2PjJ0xTaeTl6pXL1t1AEAusLZ0nsJznGsx0imh0WoMQBKC/qSxFoLGMzJPh8xseT5pmSCmBY/OhuASr4J3kblk9tIqfV0x+VYTKF3S+QqgbRfQcImfjCBecYUOIZp5BJkIFhFtPHE0eh914QQbhF22TdKSGiP38xNBW25Su9mOYytA0Cx0rFzc3vnyQJQRhWyAraMGkqBIfTyXREDujBQ0mkW0h9dFnrwnmeCFF4Qpq0nbRdu9spO8phVRHm+xPnFWSGtRzKcncaXHqI9XJfGAmASJkyO5/vxOeZC/TJL9k7ydSdNNWCzFx/iwIGpzDeqcLcWZIa8h5gjgQxFVWxsPTZJF5hAx/H7RzlRkARdCrc4GR8uRSZ1SpptZmUawVRpoTjQBjWArRZQ8pTmfmJxapGJ6TLHD1LnYjYio/wwnb/8ihpFl0jQTYalzWERtVPJ6SwrmWbyzszT4nyKwF8ErETs7z2hnEIH+W6tnQqYdZWv8TEidp40Fw6iaBBw+E5JqoT0TVqg5E9LV9K8YuYV8h7ejAUawlSI2/V3fMPl6bF3CnPEw0wAW7h+evt6/4QKe3/Yfr59wN8Hj4bCfYHu73YYfi5OSru8KAAA=" | gunzip 2>/dev/null || true
 echo -e "\n\nCurrent time: $(date)\n"
 start=$(date +%s)
 
+if [ -z "${FONTCONFIG_FILE:-}" ] && [ -f "/opt/conda/etc/fonts/fonts.conf" ]; then
+	export FONTCONFIG_PATH="/opt/conda/etc/fonts"
+	export FONTCONFIG_FILE="/opt/conda/etc/fonts/fonts.conf"
+fi
 ILRA_SCRIPT_DIR=$( cd "$( dirname "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
 arguments=("$@")
 source "$ILRA_SCRIPT_DIR/scripts/parse_options.sh"
@@ -40,6 +44,14 @@ if [ -n "$reference" ] && [ ! -f "$reference" ]; then
 fi
 if [ -n "$gff_file" ] && [ ! -f "$gff_file" ]; then
 	echo -e "ERROR: Reference GFF/BED file does not exist: $gff_file"
+	exit 1
+fi
+if [ -n "${ref_proteome:-}" ] && [ ! -f "$ref_proteome" ]; then
+	echo -e "ERROR: Reference proteome FASTA (-faa) does not exist: $ref_proteome"
+	exit 1
+fi
+if [ -n "${host_reference:-}" ] && [ ! -f "$host_reference" ]; then
+	echo -e "ERROR: Host reference FASTA (-Hr) does not exist: $host_reference"
 	exit 1
 fi
 if [ -n "$correctedReads" ] && [ "${corrected_reads_is_acc:-0}" -eq 0 ] && [ ! -f "$correctedReads" ]; then
@@ -153,7 +165,10 @@ echo -e "  illumina_reads    = ${illuminaReads:-none} (correction=$perform_corre
 echo -e "  corrected_reads   = ${correctedReads:-none} ($long_reads_technology)"
 echo -e "  reference         = ${reference:-none}"
 echo -e "  gff_file          = ${gff_file:-none}"
+[ -n "${ref_proteome:-}" ] && echo -e "  ref_proteome      = $ref_proteome"
+[ -n "${host_reference:-}" ] && echo -e "  host_reference    = $host_reference (min_aligned_frac=$host_min_aligned_frac)"
 echo -e "  mode              = $mode (taxon_id=$taxonid)"
+echo -e "  polisher          = $polisher_engine (guard=$polishing_guard)"
 echo -e "  threads / blocks  = $cores / $blocks_size (java_memory=$java_memory)"
 echo -e "  steps             = $debug_step -> $end_step\n"
 
@@ -194,6 +209,36 @@ if [[ "$debug" == "all" || "$debug" == "step0" ]]; then
 	_check_end_step "step0"
 fi
 
+#### Optional Host-Read Depletion (-Hr / host_reference; evaluated after Step 0 raw QC and BEFORE -Mdc/-Mdl depth caps)
+if [ -n "${host_reference:-}" ] && [ -f "$host_reference" ]; then
+	if { [ -n "$illuminaReads" ] && [ -f "${illuminaReads}_1.fastq.gz" ]; } || { [ -n "$correctedReads" ] && [ -f "$correctedReads" ]; }; then
+		time_hd=$(date +%s)
+		echo -e "\nDepleting host reads against $host_reference (min_aligned_frac=$host_min_aligned_frac)..."
+		_hd_out=$(python3 "$CURRENT_DIR_SCRIPTS/deplete_host_reads.py" \
+			--host-ref "$host_reference" \
+			--target-ref "${reference:-}" \
+			--illumina-prefix "${illuminaReads:-}" \
+			--long-reads "${correctedReads:-}" \
+			--long-tech "$seq_technology" \
+			--min-frac "$host_min_aligned_frac" \
+			--outdir "$dir" \
+			--threads "$cores" \
+			--compression-level "$compression_level")
+		_hd_ill=$(printf '%s\n' "$_hd_out" | sed -n 's/^ILLUMINA_OUT=//p' | tail -1)
+		_hd_lr=$(printf '%s\n' "$_hd_out" | sed -n 's/^LONG_OUT=//p' | tail -1)
+		if [ -n "$_hd_ill" ] && [ -f "${_hd_ill}_1.fastq.gz" ]; then
+			illuminaReads="$_hd_ill"
+			illumina_reads="$illuminaReads"
+		fi
+		if [ -n "$_hd_lr" ] && [ -f "$_hd_lr" ]; then
+			correctedReads="$_hd_lr"
+			corrected_reads="$correctedReads"
+		fi
+		time_hd_end=$(date +%s)
+		record_step_time "Step 0b" "Host Read Depletion" "$time_hd" "$time_hd_end" "completed"
+	fi
+fi
+
 #### Optional Deterministic Read-Depth Cap (-Mdc / -Mdl; evaluated after Step 0 Read QC on full reads)
 if [ "${max_depth_illumina:-0}" -gt 0 ] || [ "${max_depth_long:-0}" -gt 0 ]; then
 	mkdir -p "$dir/0.Read_QC"
@@ -208,7 +253,7 @@ if [ "${max_depth_illumina:-0}" -gt 0 ] || [ "${max_depth_long:-0}" -gt 0 ]; the
 			else
 				ill_total_bp=""
 				if [ -s "$dir/0.Read_QC/illumina_seqkit_raw.tsv" ]; then
-					ill_total_bp=$(awk -F'\t' 'NR>1 {gsub(/,/, "", $5); s += $5} END {if (s>0) print s}' "$dir/0.Read_QC/illumina_seqkit_raw.tsv" 2>/dev/null || true)
+					ill_total_bp=$(awk -F'\t' -v t1="$(basename "${illuminaReads}_1.fastq.gz")" -v t2="$(basename "${illuminaReads}_2.fastq.gz")" 'NR>1 && ($1 == t1 || $1 == t2 || index($1, "/" t1) > 0 || index($1, "/" t2) > 0) {gsub(/,/, "", $5); s += $5} END {if (s>0) print s}' "$dir/0.Read_QC/illumina_seqkit_raw.tsv" 2>/dev/null || true)
 				fi
 				if [ -z "$ill_total_bp" ]; then
 					r1_bp=$(pigz -p "$cores" -dc "${illuminaReads}_1.fastq.gz" | awk 'NR%4==2{b+=length($0)} END{print b+0}')
@@ -282,7 +327,7 @@ if [[ "$debug" == "all" || "$debug" == "step1" ]]; then
 		| awk -F ' ' '{ if ($0 ~ /^>/) { print $1;} else { print $0}}' \
 		| sed '/[[:punct:]]*/{s/[^[:alnum:][:space:]>_]/_/g}' > 01.assembly.fa
 	short_contigs=$(grep -v "###" ../Excluded.contigs.fofn | awk 'NF' | cut -f1 | tr '\n' '|')
-	ILRA.removesmalls.R "$PWD/01.assembly.fa" "$assembly" "$short_contigs" "$cores"
+	ILRA.removesmalls.R "$PWD/01.assembly.fa" "$assembly" "$short_contigs" "$cores" &> removesmalls_R_log_out.txt
 	makeblastdb -dbtype nucl -in "$dir/1.Filtering/01.assembly.fa" >/dev/null 2>&1
 	if [ -n "$short_contigs" ]; then
 		echo -e "\nDiscarded $(echo -n "$short_contigs" | sed 's,|$,,g' | tr '|' '\n' | awk 'NF' | wc -l) short contigs (< ${contigs_threshold_size} bp): $(grep 'overall alignment rate' Contigs_length_stats.txt 2>/dev/null)"
@@ -296,49 +341,79 @@ if [[ "$debug" == "all" || "$debug" == "step1" ]]; then
 	_check_end_step "step1"
 fi
 
-#### STEP 2a: Self-MegaBLAST (Modern BLAST+ -mt_mode 1) & Contained Contig Removal
+#### STEP 2a: Self-Alignment (BLAST+ -mt_mode 1 or minimap2 -x asm5) & Contained Contig Removal
 if [[ "$debug" == "all" || "$debug" == "step2a" ]]; then
-	test_installation_dependencies.sh step2a
 	if [[ ! -d "$dir/1.Filtering" ]]; then
 		mkdir -p "$dir/1.Filtering"; ln -sf "$assembly" "$dir/1.Filtering/01.assembly.fa"
-		makeblastdb -dbtype nucl -in "$dir/1.Filtering/01.assembly.fa" >/dev/null 2>&1
-	elif [[ ! -f "$dir/1.Filtering/01.assembly.fa.nhr" ]] && [[ ! -f "$dir/1.Filtering/01.assembly.fa.nin" ]] && [[ ! -f "$dir/1.Filtering/01.assembly.fa.ndb" ]]; then
-		makeblastdb -dbtype nucl -in "$dir/1.Filtering/01.assembly.fa" >/dev/null 2>&1
 	fi
+	_s2a_bp=$(awk '!/^>/{b+=length($0)} END{print b+0}' "$dir/1.Filtering/01.assembly.fa")
+	_eff_s2a_engine="$step2a_engine"
+	if [ "$_eff_s2a_engine" == "auto" ]; then
+		if [ "${step2a_auto_mb:-100}" -gt 0 ] && [ "$_s2a_bp" -ge $(( step2a_auto_mb * 1000000 )) ] && command -v minimap2 >/dev/null 2>&1; then
+			_eff_s2a_engine="minimap2"
+		else
+			_eff_s2a_engine="blast"
+		fi
+	fi
+	step2a_engine_effective="$_eff_s2a_engine"
+	step2a_engine="$_eff_s2a_engine" test_installation_dependencies.sh step2a
 	time1=$(date +%s)
-	echo -e "\n\nSTEP 2a: Self-MegaBLAST (BLAST+ -mt_mode 1) & contained contig filtering starting... ($(date))\n"
 	mkdir -p "$dir/2.MegaBLAST"; cd "$dir/2.MegaBLAST" || exit 1; rm -rf ./*
-	mb_dust_opt="no"
-	mb_soft_opt="false"
-	if [ "$megablast_dust" == "yes" ]; then
-		mb_dust_opt="yes"
-		mb_soft_opt="true"
+
+	if [ "$_eff_s2a_engine" == "minimap2" ]; then
+		_s2a_mb_disp=$(awk -v b="$_s2a_bp" 'BEGIN { printf "%.2f", b / 1000000.0 }')
+		echo -e "\n\nSTEP 2a: Self-minimap2 (-x asm5, repeat-safe engine; assembly=${_s2a_mb_disp} Mbp) & contained contig filtering starting... ($(date))\n"
+		_end_win=$(( (contained_end_deviation > overlap_end_deviation ? contained_end_deviation : overlap_end_deviation) * 4 ))
+		[ "$_end_win" -lt 5000 ] && _end_win=5000
+		echo -e "STEP 2a: Identifying contained contigs (identity > ${overlap_identity}%, length > ${overlap_length} bp, fraction > ${overlap_fraction}%)..."
+		\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" python3 "$CURRENT_DIR_SCRIPTS/step2a_minimap2.py" \
+			--input-fasta "$dir/1.Filtering/01.assembly.fa" \
+			--workdir "$dir/2.MegaBLAST" \
+			--threads "$cores" \
+			--overlap-identity "$overlap_identity" \
+			--overlap-length "$overlap_length" \
+			--overlap-fraction "$overlap_fraction" \
+			--end-window "$_end_win" &>> minimap2_step2a_log_out.txt
+		echo -e "\n### Excluded contigs that are contained in others: (minimap2 -x asm5/step2a_minimap2.py)" >> ../Excluded.contigs.fofn
+		cat List.Contained.fofn >> ../Excluded.contigs.fofn
+		record_step_time "Step 2a" "minimap2 asm5 Containment" "$time1" "$(date +%s)" "completed"
+	else
+		if [[ ! -f "$dir/1.Filtering/01.assembly.fa.nhr" ]] && [[ ! -f "$dir/1.Filtering/01.assembly.fa.nin" ]] && [[ ! -f "$dir/1.Filtering/01.assembly.fa.ndb" ]]; then
+			makeblastdb -dbtype nucl -in "$dir/1.Filtering/01.assembly.fa" >/dev/null 2>&1
+		fi
+		echo -e "\n\nSTEP 2a: Self-MegaBLAST (BLAST+ -mt_mode 1) & contained contig filtering starting... ($(date))\n"
+		mb_dust_opt="no"
+		mb_soft_opt="false"
+		if [ "$megablast_dust" == "yes" ]; then
+			mb_dust_opt="yes"
+			mb_soft_opt="true"
+		fi
+
+		BATCH_SIZE="$blast_batch_size" \time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" \
+			blastn -task megablast -mt_mode 1 -num_threads "$cores" \
+			-word_size "$megablast_word_size" -dust "$mb_dust_opt" -soft_masking "$mb_soft_opt" \
+			-reward 1 -penalty -3 -window_size 0 \
+			-perc_identity "$overlap_identity" -evalue "$megablast_evalue" \
+			-outfmt 6 -db "$dir/1.Filtering/01.assembly.fa" -query "$dir/1.Filtering/01.assembly.fa" \
+			-out comp.self1.raw.blast &> megablast_log_out.txt
+
+		awk -v overlap_identity="$overlap_identity" -v overlap_length="$overlap_length" \
+			'$3 > overlap_identity && $4 > overlap_length && $1 != $2' comp.self1.raw.blast > comp.self1.blast
+		rm -f comp.self1.raw.blast
+		ILRA.addLengthBlast.pl "$dir/1.Filtering/01.assembly.fa" "$dir/1.Filtering/01.assembly.fa" comp.self1.blast &> /dev/null
+
+		echo -e "STEP 2a: Identifying contained contigs (identity > ${overlap_identity}%, length > ${overlap_length} bp, fraction > ${overlap_fraction}%)..."
+		awk -v overlap_identity="$overlap_identity" -v overlap_length="$overlap_length" '$3 > overlap_identity && $4 > overlap_length && $13 < $14' comp.self1.blast.length \
+			| ILRA.getOverlap.pl > 02.ListContained.txt
+		awk -v overlap_fraction="$overlap_fraction" '$4 > overlap_fraction {print $1}' 02.ListContained.txt > List.Contained.fofn
+		echo -e "\n### Excluded contigs that are contained in others: (MegaBLAST/ILRA.getOverlap.pl/ILRA.deleteContigs.pl)" >> ../Excluded.contigs.fofn
+		cat List.Contained.fofn >> ../Excluded.contigs.fofn
+		ILRA.deleteContigs.pl List.Contained.fofn "$dir/1.Filtering/01.assembly.fa" 02.assembly.fa
+		awk -v overlap_identity="$overlap_identity" -v overlap_length="$overlap_length" '$3 > overlap_identity && $4 > overlap_length' comp.self1.blast.length \
+			| ILRA.deleteEntryinBlast.pl List.Contained.fofn > Blast.merge.blast.length
+		time2a_end=$(date +%s)
+		record_step_time "Step 2a" "BLAST+ MegaBLAST Containment" "$time1" "$time2a_end" "completed"
 	fi
-
-	BATCH_SIZE="$blast_batch_size" \time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" \
-		blastn -task megablast -mt_mode 1 -num_threads "$cores" \
-		-word_size "$megablast_word_size" -dust "$mb_dust_opt" -soft_masking "$mb_soft_opt" \
-		-reward 1 -penalty -3 -window_size 0 \
-		-perc_identity "$overlap_identity" -evalue "$megablast_evalue" \
-		-outfmt 6 -db "$dir/1.Filtering/01.assembly.fa" -query "$dir/1.Filtering/01.assembly.fa" \
-		-out comp.self1.raw.blast &> megablast_log_out.txt
-
-	awk -v overlap_identity="$overlap_identity" -v overlap_length="$overlap_length" \
-		'$3 > overlap_identity && $4 > overlap_length && $1 != $2' comp.self1.raw.blast > comp.self1.blast
-	rm -f comp.self1.raw.blast
-	ILRA.addLengthBlast.pl "$dir/1.Filtering/01.assembly.fa" "$dir/1.Filtering/01.assembly.fa" comp.self1.blast &> /dev/null
-
-	echo -e "STEP 2a: Identifying contained contigs (identity > ${overlap_identity}%, length > ${overlap_length} bp, fraction > ${overlap_fraction}%)..."
-	awk -v overlap_identity="$overlap_identity" -v overlap_length="$overlap_length" '$3 > overlap_identity && $4 > overlap_length && $13 < $14' comp.self1.blast.length \
-		| ILRA.getOverlap.pl > 02.ListContained.txt
-	awk -v overlap_fraction="$overlap_fraction" '$4 > overlap_fraction {print $1}' 02.ListContained.txt > List.Contained.fofn
-	echo -e "\n### Excluded contigs that are contained in others: (MegaBLAST/ILRA.getOverlap.pl/ILRA.deleteContigs.pl)" >> ../Excluded.contigs.fofn
-	cat List.Contained.fofn >> ../Excluded.contigs.fofn
-	ILRA.deleteContigs.pl List.Contained.fofn "$dir/1.Filtering/01.assembly.fa" 02.assembly.fa
-	awk -v overlap_identity="$overlap_identity" -v overlap_length="$overlap_length" '$3 > overlap_identity && $4 > overlap_length' comp.self1.blast.length \
-		| ILRA.deleteEntryinBlast.pl List.Contained.fofn > Blast.merge.blast.length
-	time2a_end=$(date +%s)
-	record_step_time "Step 2a" "BLAST+ MegaBLAST Containment" "$time1" "$time2a_end" "completed"
 	debug="all"
 	_check_end_step "step2a"
 fi
@@ -457,14 +532,42 @@ if [[ "$debug" == "all" || "$debug" == "step3" ]]; then
 	_check_end_step "step3"
 fi
 
-#### STEP 4: Iterative Short-Read Polishing (iCORN2 or Pilon)
+#### STEP 4: Iterative Short-Read Polishing (iCORN2, Pilon, or Polypolish)
 if [[ "$debug" == "all" || "$debug" == "step4" || "$debug" == "step4i" ]]; then
 	test_installation_dependencies.sh step4
 	if [[ ! -d "$dir/3.ABACAS2" ]]; then
 		mkdir -p "$dir/3.ABACAS2"; ln -sf "$assembly" "$dir/3.ABACAS2/03b.assembly.fa"
 	fi
 	time1=$(date +%s)
-	if [[ "$pilon" == "no" ]]; then
+	if [ "$perform_correction" == "yes" ] && [ -f "${illuminaReads}_1.fastq.gz" ] && [ "${polishing_guard:-warn}" != "off" ] && [ -f "$CURRENT_DIR_SCRIPTS/polishing_guard.py" ]; then
+		if ! python3 "$CURRENT_DIR_SCRIPTS/polishing_guard.py" \
+			--assembly "$dir/3.ABACAS2/03b.assembly.fa" \
+			--illumina-prefix "$illuminaReads" \
+			--outdir "$dir" \
+			--mode "$polishing_guard" \
+			--threads "$cores"; then
+			exit 1
+		fi
+	fi
+	if [[ "$polisher_engine" == "polypolish" ]]; then
+		echo -e "\n\nSTEP 4: Polypolish repeat-aware short-read polishing starting... ($(date))\n"
+		mkdir -p "$dir/4.polypolish"; cd "$dir/4.polypolish" || exit 1; rm -rf ./*
+		if [ "$perform_correction" == "yes" ] && [ -f "${illuminaReads}_1.fastq.gz" ]; then
+			echo -e "Polypolish changes per iteration:"
+			\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" python3 "$CURRENT_DIR_SCRIPTS/run_polypolish.py" \
+				--input-fasta "$dir/3.ABACAS2/03b.assembly.fa" \
+				--illumina-prefix "$illuminaReads" \
+				--workdir "$dir/4.polypolish" \
+				--iterations "$number_iterations_icorn" \
+				--threads "$cores" \
+				--low-space "$low_spa" 2>> polypolish_time_log_out.txt
+			mkdir -p "$dir/7.Stats"
+			cp -f 04.polypolish.final_corrections.results.txt "$dir/7.Stats/07.polypolish.final_corrections.results.txt"
+		else
+			echo -e "Illumina reads not provided or -C no: skipping Step 4 Polypolish.\n"
+			ln -sf "$dir/3.ABACAS2/03b.assembly.fa" 04.assembly.fa
+		fi
+	elif [[ "$polisher_engine" == "icorn2" ]]; then
 		echo -e "\n\nSTEP 4: iCORN2 polishing starting... ($(date))\n"
 		mkdir -p "$dir/4.iCORN2"; cd "$dir/4.iCORN2" || exit 1
 		[ "$debug" != "step4i" ] && rm -rf ./*
@@ -556,7 +659,7 @@ if [[ "$debug" == "all" || "$debug" == "step4" || "$debug" == "step4i" ]]; then
 	fi
 	echo -e "\nAfter Step 4:"; assembly-stats 04.assembly.fa | head -n 2
 	time2=$(date +%s)
-	record_step_time "Step 4" "Short-Read Polishing ($( [ "$pilon" == "yes" ] && echo Pilon || echo iCORN2 ))" "$time1" "$time2" "completed"
+	record_step_time "Step 4" "Short-Read Polishing ($polisher_engine)" "$time1" "$time2" "completed"
 	echo -e "\nSTEP 4: DONE ($((time2 - time1)) secs)"
 	debug="all"
 	_check_end_step "step4"
@@ -586,30 +689,30 @@ if [[ "$debug" == "all" || "$debug" == "step5" ]]; then
 
 			if [ "${step5_bait_organelles:-yes}" == "yes" ]; then
 				grep "^>" "$step4_fa" | sed 's/^>//; s/[[:space:]].*//' | grep -E "$seqs_circl" > .organelle_target_ids.txt
-				samtools faidx "$step4_fa" $(cat .organelle_target_ids.txt) > ForCirc.BaitRef.fasta
+				samtools faidx "$step4_fa" $(cat .organelle_target_ids.txt) > ForCirc.BaitRef.fasta 2>> mapping_corrected_reads_log_out.txt
 				\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" winnowmap -W "repetitive_k${winnowmap_kmer}.txt" -x "$wm_preset" -t "$cores" --secondary=no ForCirc.BaitRef.fasta "$correctedReads" 2>> mapping_corrected_reads_log_out.txt \
 					| cut -f1 | sort -u > .baited_read_ids.txt
 				if [ -s .baited_read_ids.txt ]; then
 					echo -e "Step 5 organelle baiting (-S5b yes): baited $(wc -l < .baited_read_ids.txt) candidate long read(s); mapping competitively against full assembly..."
 					if [[ "$correctedReads" == *.gz ]]; then
-						pigz -p "$cores" -dc "$correctedReads" | seqtk subseq - .baited_read_ids.txt > .baited_long_reads.fq
+						pigz -p "$cores" -dc "$correctedReads" 2>> mapping_corrected_reads_log_out.txt | seqtk subseq - .baited_read_ids.txt > .baited_long_reads.fq 2>> mapping_corrected_reads_log_out.txt
 					else
-						seqtk subseq "$correctedReads" .baited_read_ids.txt > .baited_long_reads.fq
+						seqtk subseq "$correctedReads" .baited_read_ids.txt > .baited_long_reads.fq 2>> mapping_corrected_reads_log_out.txt
 					fi
 					winnowmap -W "repetitive_k${winnowmap_kmer}.txt" -ax "$wm_preset" -t "$cores" "$step4_fa" .baited_long_reads.fq 2>> mapping_corrected_reads_log_out.txt \
-						| samtools view -@ "$cores" -O "bam,level=$compression_level" -F 260 -F 2048 -o Mapped.corrected.04.bam -
+						| samtools view -@ "$cores" -O "bam,level=$compression_level" -F 260 -F 2048 -o Mapped.corrected.04.bam - 2>> mapping_corrected_reads_log_out.txt
 				else
 					echo -e "WARNING: Step 5 organelle baiting found 0 candidate long reads mapping to '$seqs_circl'."
 				fi
 				rm -f .baited_long_reads.fq .baited_read_ids.txt .organelle_target_ids.txt ForCirc.BaitRef.fasta ForCirc.BaitRef.fasta.fai 2>/dev/null || true
 			else
 				winnowmap -W "repetitive_k${winnowmap_kmer}.txt" -ax "$wm_preset" -t "$cores" "$step4_fa" "$correctedReads" 2>> mapping_corrected_reads_log_out.txt \
-					| samtools view -@ "$cores" -O "bam,level=$compression_level" -F 260 -F 2048 -o Mapped.corrected.04.bam -
+					| samtools view -@ "$cores" -O "bam,level=$compression_level" -F 260 -F 2048 -o Mapped.corrected.04.bam - 2>> mapping_corrected_reads_log_out.txt
 			fi
 
 			# Single-pass multithreaded BAM scan extracting all organelle reads & matched contig IDs simultaneously
 			if [ -s Mapped.corrected.04.bam ]; then
-				samtools view -@ "$cores" Mapped.corrected.04.bam \
+				samtools view -@ "$cores" Mapped.corrected.04.bam 2>> mapping_corrected_reads_log_out.txt \
 					| awk -v pat="$seqs_circl" -v idfile=".circ_seen_ids.tmp" '
 						$3 ~ pat {
 							print ">"$1"\n"$10
@@ -619,7 +722,7 @@ if [[ "$debug" == "all" || "$debug" == "step5" ]]; then
 			fi
 			if [ -s .circ_seen_ids.tmp ]; then
 				sort -u .circ_seen_ids.tmp > List.circular_sequences.fofn
-				samtools faidx "$step4_fa" $(cat List.circular_sequences.fofn) > ForCirc.Ref.fasta
+				samtools faidx "$step4_fa" $(cat List.circular_sequences.fofn) > ForCirc.Ref.fasta 2>> mapping_corrected_reads_log_out.txt
 			fi
 			rm -f .circ_seen_ids.tmp
 			[ -f ForCirc.reads.fasta ] && awk 'BEGIN {RS = ">"; FS = "\n"; ORS = ""} {if ($2) print ">"$0}' ForCirc.reads.fasta > ForCirc.reads_2.fasta
@@ -699,8 +802,37 @@ circlator.tasks.all.run()
 			ln -sf "$step4_fa" 05.assembly.fa
 		fi
 	else
-		echo -e "\nCorrected long reads (-c) not provided: skipping Step 5 Circlator."
+		rm -rf ./*
+		echo -e "\nCorrected long reads (-c) not provided: skipping Circlator reassembly."
 		ln -sf "$step4_fa" 05.assembly.fa
+	fi
+	# Direct terminal self-overlap trimming, concatemer monomer collapse, and optional canonical origin rotation
+	if { [ "${step5_trim_overlaps:-yes}" != "no" ] || [ "${step5_rotate_origin:-no}" != "no" ]; } && [ -f "$CURRENT_DIR_SCRIPTS/circularize_direct.py" ]; then
+		_circ_done_fofn=""
+		if [ -s "$dir/5.Circlator/Out.Circ/06.fixstart.fasta" ] && [ -s "$dir/5.Circlator/List.circular_sequences.fofn" ]; then
+			_circ_done_fofn="$dir/5.Circlator/List.circular_sequences.fofn"
+		fi
+		python3 "$CURRENT_DIR_SCRIPTS/circularize_direct.py" \
+			--input-fasta "$dir/5.Circlator/05.assembly.fa" \
+			--output-fasta "$dir/5.Circlator/.05.direct_circ.fa" \
+			--audit-tsv "$dir/5.Circlator/direct_circularization_audit.tsv" \
+			--circular-fofn "$dir/5.Circlator/List.circular_sequences.fofn" \
+			--target-regex "$seqs_circl" \
+			--trim-mode "$step5_trim_overlaps" \
+			--rotate-mode "$step5_rotate_origin" \
+			--reference "${reference:-}" \
+			--already-circularized-fofn "$_circ_done_fofn" \
+			--threads "$cores" &>> "$dir/5.Circlator/direct_circularization_log_out.txt"
+		if [ -s "$dir/5.Circlator/.05.direct_circ.fa" ]; then
+			# Replace 05.assembly.fa only if direct circularizer/rotator actually modified at least one sequence
+			if awk -F'\t' 'NR>1 {gsub(/\r$/, "", $7); if ($7 != "unchanged") found=1} END{exit !found}' "$dir/5.Circlator/direct_circularization_audit.tsv" 2>/dev/null; then
+				rm -f "$dir/5.Circlator/05.assembly.fa"
+				mv "$dir/5.Circlator/.05.direct_circ.fa" "$dir/5.Circlator/05.assembly.fa"
+				echo -e "Step 5 direct overlap trimming / origin rotation applied (see 5.Circlator/direct_circularization_audit.tsv)."
+			else
+				rm -f "$dir/5.Circlator/.05.direct_circ.fa"
+			fi
+		fi
 	fi
 	echo -e "\nAfter Step 5:"; assembly-stats 05.assembly.fa | head -n 2
 	time2=$(date +%s)
@@ -768,6 +900,19 @@ if [[ "$debug" == "all" || "$debug" == "step6" ]]; then
 				-t "$taxonid" -r report.txt --include-children &> extract_kraken2_log_out.txt
 			if [ "$kraken2_keep_unclassified" == "yes" ] && [ -s classification_unknwn.txt ]; then
 				cat classification_unknwn.txt >> 06.assembly.fa
+			fi
+			if [ "${kraken2_protect_evidence:-warn}" != "no" ] && [ -f "$CURRENT_DIR_SCRIPTS/protect_nuclear_contigs.py" ] && [ -s 06.assembly.fa ]; then
+				python3 "$CURRENT_DIR_SCRIPTS/protect_nuclear_contigs.py" \
+					--pre-fasta "$dir/5.Circlator/05.assembly.fa" \
+					--post-fasta "$PWD/06.assembly.fa" \
+					--kraken-out "$PWD/kraken2_output.txt" \
+					--mode "$kraken2_protect_evidence" \
+					--reference "${reference:-}" \
+					--telo1 "$telomere_seq_1" \
+					--telo2 "$telomere_seq_2" \
+					--telo-window "$telomere_window" \
+					--audit-tsv "$PWD/kraken2_evidence_guard.tsv" \
+					--threads "$cores" || true
 			fi
 			echo -e "\n### Excluded contigs by Kraken2 taxonomic decontamination:" >> ../Excluded.contigs.fofn
 			comm -23 <(grep ">" "$dir/5.Circlator/05.assembly.fa" | sort) <(grep ">" 06.assembly.fa | sort) >> ../Excluded.contigs.fofn
@@ -881,7 +1026,7 @@ if [[ "$debug" == "all" || "$debug" == "step6" ]]; then
 			}
 		' ./*genbank.out | bedtools sort -i - | bedtools merge -i - > sequences_from_blast_to_mask.bed
 
-		bedtools maskfasta -fi "$dir/$name.ILRA.fasta" -bed sequences_from_blast_to_mask.bed -fo "$name.ILRA_masked.fasta" -fullHeader
+		bedtools maskfasta -fi "$dir/$name.ILRA.fasta" -bed sequences_from_blast_to_mask.bed -fo "$name.ILRA_masked.fasta" -fullHeader 2>> bedtools_maskfasta_log_out.txt
 		awk '{if(NR==1) {print $0} else {if($0 ~ /^>/) {print "\n"$0} else {printf $0}}}' "$name.ILRA_masked.fasta" > "$name.ILRA.fasta"
 		rm -f "$name.ILRA_masked.fasta" "$dir/$name.ILRA.fasta"
 
@@ -936,6 +1081,8 @@ if [[ "$debug" == "all" || "$debug" == "step7" || "$quality_step" == "yes" ]]; t
 		cp "$dir/4.iCORN2/04.iCORN2.final_corrections.results.txt" "$dir/7.Stats/07.iCORN2.final_corrections.results.txt"
 	elif [ -f "$dir/4.pilon/04.pilon.final_corrections.results.txt" ]; then
 		cp "$dir/4.pilon/04.pilon.final_corrections.results.txt" "$dir/7.Stats/07.pilon.final_corrections.results.txt"
+	elif [ -f "$dir/4.polypolish/04.polypolish.final_corrections.results.txt" ]; then
+		cp "$dir/4.polypolish/04.polypolish.final_corrections.results.txt" "$dir/7.Stats/07.polypolish.final_corrections.results.txt"
 	fi
 
 	assembly-stats "$assembly" > .orig_asm_stats.tmp
@@ -1025,7 +1172,7 @@ PY_GC
 		if ls "$dir/0.Read_QC"/*fastqc.zip >/dev/null 2>&1; then
 			cp -f "$dir/0.Read_QC"/*fastqc.* "$PWD/" 2>/dev/null || true
 		else
-			fastqc --outdir "$PWD" -q -t "$cores" "${illuminaReads}_1.fastq.gz" "${illuminaReads}_2.fastq.gz"
+			fastqc --outdir "$PWD" -q -t "$cores" "${illuminaReads}_1.fastq.gz" "${illuminaReads}_2.fastq.gz" &> fastqc_step7_log_out.txt || true
 		fi
 	fi
 
@@ -1046,10 +1193,10 @@ PY_GC
 		fi
 		if [[ -f "$_td_dir/names.dmp" ]]; then
 			if [[ "$taxonid" =~ ^[0-9]+$ ]]; then
-				taxon_name=$(taxonkit list --ids "$taxonid" -n -r --data-dir "$_td_dir" | grep "$taxonid" || true)
+				taxon_name=$(taxonkit list --ids "$taxonid" -n -r --data-dir "$_td_dir" 2>> taxonkit_log_out.txt | grep "$taxonid" || true)
 			else
-				taxonid=$(echo "$taxonid" | taxonkit name2taxid --data-dir "$_td_dir" | head -1 | cut -f2)
-				taxon_name=$(taxonkit list --ids "$taxonid" -n -r --data-dir "$_td_dir" | grep "$taxonid" || true)
+				taxonid=$(echo "$taxonid" | taxonkit name2taxid --data-dir "$_td_dir" 2>> taxonkit_log_out.txt | head -1 | cut -f2)
+				taxon_name=$(taxonkit list --ids "$taxonid" -n -r --data-dir "$_td_dir" 2>> taxonkit_log_out.txt | grep "$taxonid" || true)
 			fi
 			lin_str=$(echo "$taxonid" | taxonkit lineage --data-dir "$_td_dir" 2>/dev/null || true)
 			if echo "$lin_str" | grep -q "Eukaryota"; then
@@ -1130,6 +1277,18 @@ PY_GC
 				fi
 			fi
 			\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" "${quast_cmd[@]}" &> "$dir/7.Stats/quast.py_log_out.txt" || true
+			if [ "${step7_read_concordance:-yes}" == "yes" ] && [ -f "$CURRENT_DIR_SCRIPTS/assembly_read_qc.py" ]; then
+				python3 "$CURRENT_DIR_SCRIPTS/assembly_read_qc.py" \
+					--assembly "$dir/$name.ILRA.fasta" \
+					--outdir "$dir" \
+					--illumina-prefix "${illuminaReads:-}" \
+					--long-reads "${lr_fq_for_qc:-${correctedReads:-}}" \
+					--long-tech "$seq_technology" \
+					--sr-bam "$q_work/post.sr.bam" \
+					--lr-bam "$q_work/post.lr.bam" \
+					--max-depth "$step7_max_depth" \
+					--threads "$b_thr" &> "$dir/7.Stats/assembly_read_qc_log_out.txt" || true
+			fi
 			rm -rf "$q_work" 2>/dev/null || true
 		)
 	}
@@ -1270,7 +1429,7 @@ PY_GC
 				fi
 			fi
 			rm -rf "$dir/7.Stats/busco_results/downloads" "$dir/7.Stats/busco_results/downloads_post" "$dir/7.Stats/busco_results/downloads_pre" ${aug_overlay_dir:+"$aug_overlay_dir"}
-			busco_cogeqc_plots.R "$dir/7.Stats/busco_results" || true
+			busco_cogeqc_plots.R "$dir/7.Stats/busco_results" &> "$dir/7.Stats/busco_plots_log_out.txt" || true
 
 			if command -v blobtools >/dev/null 2>&1; then
 				mkdir -p "$dir/7.Stats/blobdir_results"; cd "$dir/7.Stats/blobdir_results" || exit 1
@@ -1311,11 +1470,11 @@ plot.snail(blobdir=".", output="blobdir_results.snail.svg")
 				seqkit replace -p "(.+)" -r '{kv}' -k contigs_pairs.txt -j "$b_thr" -m to_remove --quiet assembly_ILRA.fasta \
 					| awk '!/to_remove/' RS=">" ORS=">" | sed 's,>$,,g' > assembly_ILRA_reduced_comp_ref.fasta
 				awk 'NR==FNR {keep[$2]=1; next} /^>/ {id=substr($1,2); ok=(id in keep)} ok {print}' contigs_pairs.txt <(ILRA.fasta2singleLine.pl ref.fa) > ref_reduced_comp_assembly.fasta
-				samtools faidx ref_reduced_comp_assembly.fasta
+				samtools faidx ref_reduced_comp_assembly.fasta 2>> winnowmap_log_out.txt
 				meryl count k=19 threads="$b_thr" output merylDB assembly_ILRA_reduced_comp_ref.fasta &> meryl_count_log_out.txt
 				meryl print greater-than distinct="$winnowmap_distinct" merylDB > repetitive_k19.txt 2> meryl_print_log_out.txt
 				winnowmap -W repetitive_k19.txt -ax asm5 --eqx -t "$b_thr" ref_reduced_comp_assembly.fasta assembly_ILRA_reduced_comp_ref.fasta 2> winnowmap_log_out.txt \
-					| samtools view -@ "$b_thr" -O "bam,level=$compression_level" -F 260 -F 2048 -o plotsr_fix.bam -
+					| samtools view -@ "$b_thr" -O "bam,level=$compression_level" -F 260 -F 2048 -o plotsr_fix.bam - 2>> winnowmap_log_out.txt
 				\time -f "mem=%K RSS=%M elapsed=%E cpu.sys=%S .user=%U" syri -c plotsr_fix.bam -r ref_reduced_comp_assembly.fasta -q assembly_ILRA_reduced_comp_ref.fasta -F B --nc "$b_thr" --seed 1 --dir . --prefix plotsr_ &> syri_log_out.txt || true
 				if [ -s plotsr_syri.out ]; then
 					printf '#file\tname\ttags\n%s/ref_reduced_comp_assembly.fasta\treference\tlw:1.5\n%s/assembly_ILRA_reduced_comp_ref.fasta\tassembly\tlw:1.5\n' "$PWD" "$PWD" > genomes.txt
@@ -1396,6 +1555,32 @@ plot.snail(blobdir=".", output="blobdir_results.snail.svg")
 	[ -n "$tmp_quast_lr" ] && rm -f "$tmp_quast_lr"
 	cd "$dir/7.Stats" || exit 1
 
+	# Reference-free meryl k=21 Merqury QV/genome-size & reference-proteome/prodigal ORF integrity checks (concurrent)
+	_s7_extra_pids=()
+	if [ "${step7_kmer_qv:-yes}" == "yes" ] && [ -f "$CURRENT_DIR_SCRIPTS/kmer_qv_stats.py" ]; then
+		python3 "$CURRENT_DIR_SCRIPTS/kmer_qv_stats.py" \
+			--assembly "$dir/$name.ILRA.fasta" \
+			--outdir "$dir" \
+			--illumina-prefix "${illuminaReads:-}" \
+			--long-reads "${correctedReads:-}" \
+			--threads "$(( cores > 2 ? cores / 2 : 1 ))" &> "$dir/7.Stats/kmer_qv_log_out.txt" &
+		_s7_extra_pids+=("$!")
+	fi
+	if [ -f "$CURRENT_DIR_SCRIPTS/proteome_orf_qc.py" ]; then
+		if [ -n "${ref_proteome:-}" ] || [ "$top_level" == "P" ]; then
+			python3 "$CURRENT_DIR_SCRIPTS/proteome_orf_qc.py" \
+				--pre-assembly "$assembly" \
+				--post-assembly "$dir/$name.ILRA.fasta" \
+				--outdir "$dir" \
+				--name "$name" \
+				--ref-proteome "${ref_proteome:-}" \
+				--top-level "$top_level" \
+				--threads "$(( cores > 2 ? cores / 2 : 1 ))" &> "$dir/7.Stats/proteome_orf_qc_log_out.txt" &
+			_s7_extra_pids+=("$!")
+		fi
+	fi
+	[ "${#_s7_extra_pids[@]}" -gt 0 ] && wait "${_s7_extra_pids[@]}" || true
+
 	time2=$(date +%s)
 	record_step_time "Step 7" "Assembly QC, BUSCO, QUAST & Synteny" "$time1" "$time2" "completed"
 	echo -e "\nSTEP 7 core evaluations: DONE ($((time2 - time1)) secs)"
@@ -1405,27 +1590,27 @@ fi
 
 #### Structured QC Tables, Excel Export, MultiQC (+ AI), Gantt Chart, QC PDF, IGV & Sphinx Report
 if [ -f "$CURRENT_DIR_SCRIPTS/collect_qc_tables.py" ]; then
-	python3 "$CURRENT_DIR_SCRIPTS/collect_qc_tables.py" --outdir "$dir" --name "$name" --orig-assembly "$assembly" || true
+	python3 "$CURRENT_DIR_SCRIPTS/collect_qc_tables.py" --outdir "$dir" --name "$name" --orig-assembly "$assembly" --reference "${reference:-}" || true
 fi
 
 if [ -n "${LLM_ENDPOINT:-}" ] && [ "$ai_insights" != "no" ]; then
 	# AI-enabled path: keep LLM-querying tools strictly sequential (llm_common invariant #2) while running non-LLM tasks concurrently
 	_post_bg_pids=()
 	if [ "$convert_tables_excel" == "yes" ] && [ -f "$CURRENT_DIR_SCRIPTS/convert_tables_xlsx.py" ]; then
-		python3 "$CURRENT_DIR_SCRIPTS/convert_tables_xlsx.py" --dir "$dir/QC_and_others/tables" &
+		python3 "$CURRENT_DIR_SCRIPTS/convert_tables_xlsx.py" --dir "$dir/QC_and_others/tables" 2> "$dir/QC_and_others/excel_export_log_out.txt" &
 		_post_bg_pids+=("$!")
 	fi
 	_gantt_pid=""
 	if [ -s "$dir/provenance/step_times.tsv" ] && [ -f "$CURRENT_DIR_SCRIPTS/R_gantt_chart.R" ]; then
-		Rscript "$CURRENT_DIR_SCRIPTS/R_gantt_chart.R" "$dir/provenance/step_times.tsv" "$dir/QC_and_others/plots/pipeline_gantt_chart" &
+		Rscript "$CURRENT_DIR_SCRIPTS/R_gantt_chart.R" "$dir/provenance/step_times.tsv" "$dir/QC_and_others/plots/pipeline_gantt_chart" &> "$dir/QC_and_others/gantt_chart_log_out.txt" &
 		_gantt_pid="$!"
 	fi
 	if [ -f "$CURRENT_DIR_SCRIPTS/build_act_viewer.py" ]; then
-		python3 "$CURRENT_DIR_SCRIPTS/build_act_viewer.py" --outdir "$dir" --name "$name" --reference "${reference:-}" --gff "${gff_file:-}" &
+		python3 "$CURRENT_DIR_SCRIPTS/build_act_viewer.py" --outdir "$dir" --name "$name" --reference "${reference:-}" --gff "${gff_file:-}" 2> "$dir/QC_and_others/act_viewer_log_out.txt" &
 		_post_bg_pids+=("$!")
 	fi
 	if [ -f "$CURRENT_DIR_SCRIPTS/build_igv_session.py" ]; then
-		python3 "$CURRENT_DIR_SCRIPTS/build_igv_session.py" --outdir "$dir" --name "$name" --reference "${reference:-}" --gff "${gff_file:-}" &
+		python3 "$CURRENT_DIR_SCRIPTS/build_igv_session.py" --outdir "$dir" --name "$name" --reference "${reference:-}" --gff "${gff_file:-}" 2> "$dir/QC_and_others/igv_viewer_log_out.txt" &
 		_post_bg_pids+=("$!")
 	fi
 	write_provenance &
@@ -1441,7 +1626,7 @@ if [ -n "${LLM_ENDPOINT:-}" ] && [ "$ai_insights" != "no" ]; then
 			multiqc --force -o "$dir/QC_and_others/multiqc" "$dir" &> "$dir/QC_and_others/multiqc/multiqc_log_out.txt" || true
 		fi
 		if [ -f "$CURRENT_DIR_SCRIPTS/llm_insight.py" ]; then
-			python3 "$CURRENT_DIR_SCRIPTS/llm_insight.py" --outdir "$dir" --name "$name" --tasks "$ai_insights" &> "$dir/QC_and_others/ai_insights_log_out.txt" || true
+			python3 "$CURRENT_DIR_SCRIPTS/llm_insight.py" --outdir "$dir" --name "$name" --reference "${reference:-}" --tasks "$ai_insights" &> "$dir/QC_and_others/ai_insights_log_out.txt" || true
 		fi
 		[ -n "$_gantt_pid" ] && wait "$_gantt_pid" || true
 		if [ -f "$CURRENT_DIR_SCRIPTS/build_qc_pdf.py" ]; then
@@ -1455,12 +1640,12 @@ else
 	# Standard non-AI path: run independent reporting, viewer, MultiQC, Gantt->PDF, Excel, and provenance tasks concurrently
 	_post_pids=()
 	if [ "$convert_tables_excel" == "yes" ] && [ -f "$CURRENT_DIR_SCRIPTS/convert_tables_xlsx.py" ]; then
-		python3 "$CURRENT_DIR_SCRIPTS/convert_tables_xlsx.py" --dir "$dir/QC_and_others/tables" &
+		python3 "$CURRENT_DIR_SCRIPTS/convert_tables_xlsx.py" --dir "$dir/QC_and_others/tables" 2> "$dir/QC_and_others/excel_export_log_out.txt" &
 		_post_pids+=("$!")
 	fi
 	(
 		if [ -s "$dir/provenance/step_times.tsv" ] && [ -f "$CURRENT_DIR_SCRIPTS/R_gantt_chart.R" ]; then
-			Rscript "$CURRENT_DIR_SCRIPTS/R_gantt_chart.R" "$dir/provenance/step_times.tsv" "$dir/QC_and_others/plots/pipeline_gantt_chart" || true
+			Rscript "$CURRENT_DIR_SCRIPTS/R_gantt_chart.R" "$dir/provenance/step_times.tsv" "$dir/QC_and_others/plots/pipeline_gantt_chart" &> "$dir/QC_and_others/gantt_chart_log_out.txt" || true
 		fi
 		if [[ "$quality_step" == "yes" ]] && [ -f "$CURRENT_DIR_SCRIPTS/build_qc_pdf.py" ]; then
 			python3 "$CURRENT_DIR_SCRIPTS/build_qc_pdf.py" --outdir "$dir" --name "$name" --ai-pdf "$ai_qc_pdf" &> "$dir/QC_and_others/qc_pdf_log_out.txt" || true
@@ -1473,11 +1658,11 @@ else
 		_post_pids+=("$!")
 	fi
 	if [ -f "$CURRENT_DIR_SCRIPTS/build_act_viewer.py" ]; then
-		python3 "$CURRENT_DIR_SCRIPTS/build_act_viewer.py" --outdir "$dir" --name "$name" --reference "${reference:-}" --gff "${gff_file:-}" &
+		python3 "$CURRENT_DIR_SCRIPTS/build_act_viewer.py" --outdir "$dir" --name "$name" --reference "${reference:-}" --gff "${gff_file:-}" 2> "$dir/QC_and_others/act_viewer_log_out.txt" &
 		_post_pids+=("$!")
 	fi
 	if [ -f "$CURRENT_DIR_SCRIPTS/build_igv_session.py" ]; then
-		python3 "$CURRENT_DIR_SCRIPTS/build_igv_session.py" --outdir "$dir" --name "$name" --reference "${reference:-}" --gff "${gff_file:-}" &
+		python3 "$CURRENT_DIR_SCRIPTS/build_igv_session.py" --outdir "$dir" --name "$name" --reference "${reference:-}" --gff "${gff_file:-}" 2> "$dir/QC_and_others/igv_viewer_log_out.txt" &
 		_post_pids+=("$!")
 	fi
 	write_provenance &
@@ -1524,7 +1709,7 @@ if [ "$tidy_tmp_files" == "yes" ]; then
 		_cram_pids+=("$!")
 	fi
 	[ "${#_cram_pids[@]}" -gt 0 ] && wait "${_cram_pids[@]}" || true
-	rm -f "$dir/input_assembly.fasta" "$dir/0.Read_QC"/subsampled_illumina_*.fastq.gz "$dir/0.Read_QC"/subsampled_long_reads.*.gz 2>/dev/null || true
+	rm -f "$dir/input_assembly.fasta" "$dir/0.Read_QC"/subsampled_illumina_*.fastq.gz "$dir/0.Read_QC"/subsampled_long_reads.*.gz "$dir/0.Read_QC"/host_depleted_illumina_*.fastq.gz "$dir/0.Read_QC"/host_depleted_long_reads.*.gz 2>/dev/null || true
 	# Batch-gzip intermediate FASTAs, FASTQs, VCFs, and plots inside step folders (sparing root <name>.ILRA.fasta, sphinx_report, and symlinks)
 	find "$dir" -mindepth 2 -maxdepth 7 -type f \
 		! -path "$dir/sphinx_report/*" ! -path "$dir/QC_and_others/*" ! -path "$dir/data/*" ! -path "*/busco_results*/*" \

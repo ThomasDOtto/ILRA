@@ -35,18 +35,103 @@ DEF_SYS_PROMPT = "\n".join([
 AI_TIMEOUT_MSG = "ai_insights timeout. Please try again"
 
 MULTIQC_AI_DEADLINE = """
-import sys, time, requests
+import copy, json, re, sys, time, requests
 budget = float(sys.argv.pop(1))
 _post = requests.post
 _deadline = []
+_think_re = re.compile(r"<think>.*?</think>\\s*", re.DOTALL | re.IGNORECASE)
+_fence_re = re.compile(r"^```(?:ya?ml)?\\s*\\n(.*?)\\n```\\s*$", re.DOTALL | re.IGNORECASE)
+
+def _clean_content(c):
+    if not isinstance(c, str):
+        return ""
+    s = _think_re.sub("", c).strip()
+    m = _fence_re.match(s)
+    if m:
+        s = m.group(1).strip()
+    return s
+
+def _trim_prompt(p, limit=24000):
+    if not isinstance(p, str):
+        return p
+    # Drop duplicate fastp 'After filtering' curves (identical to 'Before filtering' in ILRA's QC-only fastp mode)
+    p = re.sub(r"### Read [12]: After filtering\\n.*?(?=\\n#|$)", "", p, flags=re.DOTALL)
+    # Trim ultra-wide (>500 char) per-cycle / 101-bin horizontal XY plot lines so reasoning models
+    # focus on summary tables instead of exhausting max_tokens averaging thousands of per-base floats.
+    out_lines = []
+    for ln in p.splitlines():
+        if len(ln) > 500 and ("|" in ln or "\\t" in ln or "," in ln):
+            out_lines.append(ln[:320] + " ... [per-position curve columns omitted]")
+        else:
+            out_lines.append(ln)
+    p = "\\n".join(out_lines)
+    if len(p) > limit:
+        p = p[:limit] + "\\n[... truncated to fit model context + reasoning budget ...]"
+    return p
+
 def post(*args, **kwargs):
     if not _deadline:
         _deadline.append(time.monotonic() + budget)
     left = _deadline[0] - time.monotonic()
     if left <= 0:
         raise requests.exceptions.Timeout("AI summary time limit of %d s reached" % budget)
-    kwargs["timeout"] = min(left, kwargs.get("timeout") or left)
-    return _post(*args, **kwargs)
+    # Reserve ~35% of the deadline budget in case a compact fallback retry is needed
+    first_timeout = max(30.0, min(left * 0.65, 190.0)) if left > 90 else left
+    kwargs["timeout"] = min(first_timeout, kwargs.get("timeout") or first_timeout)
+    jb = kwargs.get("json")
+    if isinstance(jb, dict) and isinstance(jb.get("messages"), list):
+        jb = copy.deepcopy(jb)
+        msgs = jb["messages"]
+        for m in msgs:
+            if isinstance(m, dict) and isinstance(m.get("content"), str):
+                m["content"] = _trim_prompt(m["content"], limit=24000)
+        if not any(isinstance(m, dict) and m.get("role") in ("system", "developer") for m in msgs):
+            msgs.insert(0, {
+                "role": "system",
+                "content": "Keep internal reasoning concise (<400 words) so the final YAML response ('summary' and 'detailed_analysis') is emitted completely without markdown code fences."
+            })
+        kwargs["json"] = jb
+    resp = None
+    try:
+        resp = _post(*args, **kwargs)
+    except requests.exceptions.Timeout:
+        if (_deadline[0] - time.monotonic()) <= 20:
+            raise
+    data = None
+    msg = None
+    cleaned = ""
+    if resp is not None:
+        try:
+            data = resp.json()
+            choice = (data.get("choices") or [{}])[0]
+            msg = choice.get("message")
+            if isinstance(msg, dict):
+                cleaned = _clean_content(msg.get("content"))
+        except Exception:
+            pass
+    left_retry = _deadline[0] - time.monotonic()
+    if not cleaned and left_retry > 20 and isinstance(kwargs.get("json"), dict):
+        try:
+            jb2 = copy.deepcopy(kwargs["json"])
+            for m in jb2.get("messages", []):
+                if isinstance(m, dict) and m.get("role") in ("system", "developer"):
+                    m["content"] = "Keep internal thinking under 150 words and immediately output the final YAML ('summary' and 'detailed_analysis')."
+                elif isinstance(m, dict) and isinstance(m.get("content"), str):
+                    m["content"] = _trim_prompt(m["content"], limit=12000)
+            kw2 = dict(kwargs, json=jb2, timeout=left_retry)
+            resp2 = _post(*args, **kw2)
+            d2 = resp2.json()
+            m2 = ((d2.get("choices") or [{}])[0]).get("message")
+            if isinstance(m2, dict):
+                resp, data, msg = resp2, d2, m2
+                cleaned = _clean_content(m2.get("content"))
+        except Exception:
+            if resp is None:
+                raise
+    if resp is not None and isinstance(data, dict) and isinstance(msg, dict):
+        msg["content"] = cleaned or "summary: |\\n    - Global AI summary timed out during model reasoning; see per-section AI summaries below.\\n"
+        resp._content = json.dumps(data).encode("utf-8")
+    return resp
 requests.post = post
 sys.argv[0] = "multiqc"
 from multiqc.__main__ import run_multiqc
@@ -72,7 +157,8 @@ def run_multiqc(cfg, analysis_dir, out_dir, builtin):
         if cfg.provider == "custom":
             cmd += ["--ai-custom-endpoint", cfg.endpoint, "--ai-custom-context-window", str(cfg.context_window)]
     secrets = llm_common.secret_values(endpoint=cfg.endpoint, api_key=cfg.api_key)
-    print("[MultiQC]", llm_common.mask(" ".join(cmd), secrets)[0], flush=True)
+    cmd_disp = ["multiqc", f"(deadline={cfg.timeout}s)"] + cmd[4:] if builtin else cmd
+    print("[MultiQC]", llm_common.mask(" ".join(cmd_disp), secrets)[0], flush=True)
     proc = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     child_out = proc.stdout.decode("utf-8", "replace") if proc.stdout else ""
     if child_out:
@@ -322,6 +408,46 @@ def per_section(cfg, out_dir):
         if not text or llm_common.is_degraded(text):
             continue
         html, _ = inject(html, sec_id, md_to_html(text) + "\n" + ai_footer(cfg, usage, data_filename=f))
+    # Ensure MultiQC's native top-of-report 'Report AI Summary' card is populated even if --builtin
+    # timed out during reasoning or --per-section was run standalone.
+    glob_empty = r'<div id="global_ai_summary_response" class="ai-summary-response">\s*</div>'
+    gen_stats_f = os.path.join(data_dir, "multiqc_general_stats.txt")
+    if not timed_out and re.search(glob_empty, html) and os.path.isfile(gen_stats_f):
+        gdata = open(gen_stats_f, encoding="utf-8", errors="replace").read()
+        for extra_fn in ("quast_table.txt", "multiqc_busco.txt", "bowtie2_pe_plot.txt", "samtools-flagstat-pct-table.txt"):
+            efp = os.path.join(data_dir, extra_fn)
+            if os.path.isfile(efp):
+                gdata += f"\n\n### {extra_fn}\n" + open(efp, encoding="utf-8", errors="replace").read()
+        try:
+            g_msgs = [
+                {
+                    "role": "system",
+                    "content": (
+                        "You are an expert in genome assembly finishing and bioinformatics QC. "
+                        "Keep internal thinking brief (<250 words) and write 2-4 concise markdown bullet points "
+                        "summarising overall assembly contiguity, BUSCO/QUAST improvements, and read alignment health. "
+                        "Use :span[value]{.text-green}, .text-orange, .text-yellow, or .text-red for key metrics."
+                    ),
+                },
+                {"role": "user", "content": llm_common.cap_text(gdata, cfg.context_window)},
+            ]
+            g_txt, g_usage = llm_common.chat_completion(cfg.endpoint, cfg.model, cfg.api_key, g_msgs, timeout=cfg.timeout)
+            if g_txt and not llm_common.is_degraded(g_txt):
+                g_html = md_to_html(g_txt) + "\n" + ai_footer(cfg, g_usage, data_filename="multiqc_general_stats.txt")
+                html = re.sub(
+                    glob_empty,
+                    f'<div id="global_ai_summary_response" class="ai-summary-response">{g_html}</div>',
+                    html,
+                    count=1,
+                )
+                html = re.sub(
+                    r'(id="global_ai_summary_wrapper"[^>]*style=")display:\s*none;',
+                    r"\1display: block;",
+                    html,
+                    count=1,
+                )
+        except Exception:
+            pass
     with open(html_path, "w", encoding="utf-8", errors="surrogateescape", newline="") as fh:
         fh.write(html)
 
@@ -359,6 +485,8 @@ def main():
 
     analysis_dir = a.analysis_dir or a.pos_analysis_dir or "."
     ai_mode = a.builtin or a.per_section
+    if a.llm_endpoint:
+        a.llm_endpoint = llm_common.normalize_chat_endpoint(a.llm_endpoint)
     if ai_mode and a.ai_provider == "custom" and not a.llm_endpoint:
         ap.error("AI mode with custom provider requires LLM_ENDPOINT.")
     if ai_mode and a.llm_endpoint:

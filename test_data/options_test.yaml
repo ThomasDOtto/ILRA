@@ -1,5 +1,5 @@
 # ============================================================================
-# ILRA v2.0 Quick-Start YAML configuration for test_data (Pf2004 subset)
+# ILRA Quick-Start YAML configuration for test_data (Pf2004 subset)
 # ============================================================================
 # Run from the ILRA root folder with Apptainer:
 #   apptainer exec --pwd "$PWD" -B "$PWD":"$PWD" ILRA.sif ILRA.sh -options test_data/options_test.yaml

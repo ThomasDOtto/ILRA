@@ -7,9 +7,13 @@ case "${1:-$debug}" in
 			command -v "$_t" >/dev/null 2>&1 || { echo >&2 "Error: '$_t' required for Step 1 is not in PATH. Aborting..."; exit 1; }
 		done ;;
 	step2|step2a)
-		for _t in makeblastdb blastn; do
-			command -v "$_t" >/dev/null 2>&1 || { echo >&2 "Error: '$_t' required for Step 2a is not in PATH. Aborting..."; exit 1; }
-		done ;;
+		if [ "${step2a_engine:-auto}" == "minimap2" ]; then
+			command -v minimap2 >/dev/null 2>&1 || { echo >&2 "Error: 'minimap2' required for Step 2a (-S2e minimap2) is not in PATH. Aborting..."; exit 1; }
+		else
+			for _t in makeblastdb blastn; do
+				command -v "$_t" >/dev/null 2>&1 || { echo >&2 "Error: '$_t' required for Step 2a is not in PATH. Aborting..."; exit 1; }
+			done
+		fi ;;
 	step2b)
 		for _t in samtools bedtools; do
 			command -v "$_t" >/dev/null 2>&1 || { echo >&2 "Error: '$_t' required for Step 2b is not in PATH. Aborting..."; exit 1; }
@@ -33,10 +37,11 @@ case "${1:-$debug}" in
 		fi ;;
 	step4|step4i)
 		if [ "${perform_correction:-yes}" == "yes" ]; then
-			for _t in bowtie2 samtools; do
-				command -v "$_t" >/dev/null 2>&1 || { echo >&2 "Error: '$_t' required for Step 4 is not in PATH. Aborting..."; exit 1; }
-			done
-			if [ "${pilon:-no}" == "yes" ]; then
+			command -v samtools >/dev/null 2>&1 || { echo >&2 "Error: 'samtools' required for Step 4 is not in PATH. Aborting..."; exit 1; }
+			if [ "${polisher_engine:-icorn2}" == "polypolish" ]; then
+				command -v polypolish >/dev/null 2>&1 || { echo >&2 "Error: 'polypolish' required for Step 4 (-Pe polypolish) is not in PATH. Aborting..."; exit 1; }
+			elif [ "${polisher_engine:-icorn2}" == "pilon" ] || [ "${pilon:-no}" == "yes" ]; then
+				command -v bowtie2 >/dev/null 2>&1 || { echo >&2 "Error: 'bowtie2' required for Step 4 (-p yes) is not in PATH. Aborting..."; exit 1; }
 				command -v java >/dev/null 2>&1 || { echo >&2 "Error: 'java' required for Step 4 (-p yes) is not in PATH. Aborting..."; exit 1; }
 				command -v pilon >/dev/null 2>&1 || { echo >&2 "Error: 'pilon' required for Step 4 (-p yes) is not in PATH. Aborting..."; exit 1; }
 			else

@@ -8,7 +8,7 @@ Run from the root of the `ILRA` repository using `ILRA.sif` (downloaded from Git
 
 ```bash
 # Optional: download the ready-to-use Apptainer image if not already present
-# wget -L https://github.com/ThomasDOtto/ILRA/releases/download/v2.0.0/ILRA.sif -O ILRA.sif
+# wget -L https://github.com/ThomasDOtto/ILRA/releases/download/v2.1.0/ILRA.sif -O ILRA.sif
 
 # 1. Dry-run check (validates inputs and tools without writing to the output folder)
 apptainer exec --pwd "$PWD" -B "$PWD":"$PWD" ILRA.sif \
@@ -52,9 +52,9 @@ A completed run in `out_ILRA_test_v2/` produces the following structure (with de
 - **`1.Filtering/`** — contigs passing the `-f` size threshold (`01.assembly.fa.gz`), contig-length distribution plots (`Contig_length_distribution*.pdf`), and `makeblastdb` logs.
 - **`2.MegaBLAST/`** — self-`BLAST+` (`megablast`) containment lists (`List.Contained.fofn`, `02.ListContained.txt`), short-read alignment logs (`bwa-mem3`), overlap-merging logs (`ILRA.findoverlaps_ver3.pl_log_out.txt`), and pre-/post-merge assemblies (`02.assembly.fa.gz`, `03.assembly.fa.gz`, `mergedseq_OUT.fasta.gz`, `contained_OUT.fasta.gz`, `notcovered_OUT.fasta.gz`).
 - **`3.ABACAS2/`** — reference-ordered sequences (`03b.assembly.fa.gz`), unplaced contig bin (`unplaced_abacasBin.fna.gz`), `act_tiling/` GFF placement tracks, `comp/` comparison files, and `launch_ACT.sh` for desktop Sanger ACT.
-- **`4.iCORN2/`** (or `4.pilon/` when `-p yes`) — per-iteration polished sequences (`ICORN2.03b.assembly.fa.*.gz`), per-iteration variant/correction summaries (`04.iCORN2.final_corrections.results.txt`), and mapping/GATK/`snp-o-matic` logs.
+- **`4.iCORN2/`** (or `4.polypolish/` / `4.pilon/` when `-Pe polypolish` or `-Pe pilon` is selected) — per-iteration polished sequences, per-iteration variant/correction summaries (`04.*.final_corrections.results.txt`), and mapping/caller logs.
 - **`5.Circlator/`** — circularized organelle list (`List.circular_sequences.fofn`), reference-linked alignment archive (`Mapped.corrected.04.bam.cram`), post-circularization assembly (`05.assembly.fa.gz`), `Meryl`/`Winnowmap` logs, and `Out.Circ/` Circlator outputs.
 - **`6.Decontamination/`** — populated when `-m taxon`, `-m blast`, or `-m both` is selected (`Kraken2` `k2` report, `recentrifuge_contamination_report.html`, and/or `blast_filtering_for_Genbank_upload/` masking BED and BLAST/VecScreen outputs).
 - **`7.Stats/`** — GC and length summaries (`07.Contigs_GC_size.txt`, `07.assembly_stats_original_correction_ILRA.txt`), telomere audit (`07.TelomeresSummary.txt`, `07.TelomerContigs.txt`), Illumina coverage depth (`07.fastq_info_depth_IlluminaReads_assembly.txt`), `quast_results/`, `busco_results/`, `blobdir_results/`, `plotsr_results/`, `NGenomeSyn/`, and `tapestry_results/`.
-- **`QC_and_others/`** — TSV and `.xlsx` summary tables (`tables/01_*.tsv` through `09_*.tsv`), `plots/` (long-read length distributions and pipeline execution Gantt chart), `multiqc/multiqc_report.html`, unified `test_ILRA_QC_summary.pdf` (plus `test_ILRA_QC_commented.pdf` and `ai_insights/` when `-Lep` is configured), and self-contained offline browsers (`test_IGV_viewer.html`, `test_igv_session.xml`, `igvShinyApp.R`, and `test_ACT_viewer.html`).
+- **`QC_and_others/`** — TSV and `.xlsx` summary tables (`tables/01_*.tsv` through `11_*.tsv`), `plots/` (long-read length distributions and pipeline execution Gantt chart), `multiqc/multiqc_report.html`, unified `test_ILRA_QC_summary.pdf` (plus `test_ILRA_QC_commented.pdf` and `ai_insights/` when `-Lep` is configured), and self-contained offline browsers (`test_IGV_viewer.html`, `test_igv_session.xml`, `igvShinyApp.R`, and `test_ACT_viewer.html`).
 - **`provenance/`** — `run_parameters_latest.yaml` (reusable directly with `-options`), `run_history.tsv`, `step_times.tsv`, `tool_versions.txt`, `R_packages.txt`, `python_packages.txt`, and `reference_checksums.tsv`.

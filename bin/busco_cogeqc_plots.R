@@ -4,7 +4,7 @@ path <- args[1]
 if (is.na(path) || !dir.exists(path)) quit(status = 0)
 
 setwd(path)
-suppressWarnings(file.remove(list.files(path, pattern = "short_summary.json", recursive = TRUE, full.names = TRUE)))
+invisible(suppressWarnings(file.remove(list.files(path, pattern = "short_summary.json", recursive = TRUE, full.names = TRUE))))
 all_summaries <- list.files(path, pattern = "^short_summary.*\\.txt$", recursive = TRUE, full.names = TRUE)
 all_summaries <- all_summaries[!Sys.readlink(all_summaries) != ""]
 non_auto <- grep("auto_lineage", all_summaries, invert = TRUE, value = TRUE)
@@ -21,7 +21,7 @@ if (requireNamespace("cogeqc", quietly = TRUE) && requireNamespace("ggplot2", qu
     )
   }
 } else if (requireNamespace("ggplot2", quietly = TRUE) && length(non_auto) > 0) {
-  suppressPackageStartupMessages(library(ggplot2))
+  suppressWarnings(suppressPackageStartupMessages(library(ggplot2)))
   rows <- list()
   for (f in non_auto) {
     txt <- paste(readLines(f, warn = FALSE), collapse = "\n")

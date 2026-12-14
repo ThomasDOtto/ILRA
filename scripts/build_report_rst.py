@@ -98,8 +98,22 @@ def render_ai_box_html(md_path):
     if not lines:
         return ""
     stamp = fmt_ai_inline(lines[0])
-    body = "".join(f'<p class="ilra-ai-p">{fmt_ai_inline(ln)}</p>' for ln in lines[1:])
-    return f'<div class="ilra-ai-box"><div class="ilra-ai-stamp">&#x1F916; {stamp}</div>{body}</div>'
+    parts = []
+    in_ul = False
+    for ln in lines[1:]:
+        if ln.startswith("- ") or ln.startswith("* "):
+            if not in_ul:
+                parts.append('<ul style="margin:6px 0 6px 18px;padding:0;">')
+                in_ul = True
+            parts.append(f'<li style="margin:3px 0;">{fmt_ai_inline(ln[2:].strip())}</li>')
+        else:
+            if in_ul:
+                parts.append("</ul>")
+                in_ul = False
+            parts.append(f'<p class="ilra-ai-p">{fmt_ai_inline(ln)}</p>')
+    if in_ul:
+        parts.append("</ul>")
+    return f'<div class="ilra-ai-box"><div class="ilra-ai-stamp">&#x1F916; {stamp}</div>{"".join(parts)}</div>'
 
 
 def discover_links(outdir, name):
@@ -125,6 +139,8 @@ def discover_links(outdir, name):
     check_add("Step3", f"Self-Contained ACT Synteny & Tiling Viewer ({name}_ACT_viewer.html)", f"QC_and_others/{name}_ACT_viewer.html")
     check_add("Step3", "Sanger ACT CLI Launcher (3.ABACAS2/launch_ACT.sh)", "3.ABACAS2/launch_ACT.sh")
     check_add("Step3", "Unplaced ABACAS2 Contigs (unplaced_abacasBin.fna)", "3.ABACAS2/unplaced_abacasBin.fna")
+    check_add("Step5", "Step 5 Direct Circularization & Origin Rotation Audit (TSV)", "5.Circlator/direct_circularization_audit.tsv")
+    check_add("Step6", "Step 6 Kraken2 Nuclear Evidence Guard Audit (TSV)", "6.Decontamination/kraken2_evidence_guard.tsv")
     check_add("Step6", "Recentrifuge Taxonomic Contamination Interactive Chart", "6.Decontamination/recentrifuge_contamination_report.html")
     check_add("QUAST", "QUAST Pre- vs. Post-ILRA HTML Report", "7.Stats/quast_results/latest/report.html")
     check_add("QUAST", "QUAST Icarus Contig Alignment Browser", "7.Stats/quast_results/latest/icarus.html")
@@ -188,12 +204,46 @@ def compute_admonitions(outdir):
         if os.path.isfile(fp) and os.path.getsize(fp) > 0:
             alerts["decontam"].append(("warning", f"NCBI Foreign Contamination / VecScreen detected hits in {fcs_name} (regions masked in final assembly)."))
 
-    # 4. Telomeres & BUSCO progression
+    # 4. Telomeres, residual self-overlaps, read concordance warnings & BUSCO progression
     h_tel, r_tel = read_tsv_rows(os.path.join(tables_dir, "06_telomeres_and_organelles.tsv"))
     if h_tel and r_tel:
-        t2t = sum(1 for r in r_tel if any("T2T" in c or c.strip() == "2" for c in r[-2:]))
+        t2t_idx = h_tel.index("Both_Ends_T2T") if "Both_Ends_T2T" in h_tel else -1
+        t2t = sum(
+            1
+            for r in r_tel
+            if (t2t_idx >= 0 and t2t_idx < len(r) and r[t2t_idx].strip().lower() == "yes")
+        )
         if t2t > 0:
             alerts["final_qc"].append(("note", f"Telomere scan identified {t2t} telomere-to-telomere (both-end) chromosome scaffold(s) in the finished assembly."))
+        if "Terminal_Self_Overlap_bp" in h_tel:
+            ovl_idx = h_tel.index("Terminal_Self_Overlap_bp")
+            ovl_cnt = sum(1 for r in r_tel if ovl_idx < len(r) and (r[ovl_idx].strip().isdigit() and int(r[ovl_idx].strip()) > 0))
+            if ovl_cnt > 0:
+                alerts["final_qc"].append(
+                    ("warning", f"Detected {ovl_cnt} contig(s) in the final assembly with untrimmed terminal self-overlaps (>500 bp). Rerun with '-S5t all' (step5_trim_overlaps: 'all') to circularize/trim all replicons.")
+                )
+
+    k2_guard_p = os.path.join(outdir, "6.Decontamination", "kraken2_evidence_guard.tsv")
+    h_kg, r_kg = read_tsv_rows(k2_guard_p)
+    if h_kg and r_kg:
+        act_idx = h_kg.index("Action") if "Action" in h_kg else -1
+        n_warn = sum(1 for r in r_kg if act_idx >= 0 and act_idx < len(r) and r[act_idx] == "excluded_warning")
+        n_resc = sum(1 for r in r_kg if act_idx >= 0 and act_idx < len(r) and r[act_idx] == "rescued")
+        if n_warn > 0:
+            alerts["decontam"].append(
+                ("warning", f"{n_warn} Kraken2-excluded contig(s) carried terminal telomeres or >=2 kb reference synteny (possible TE/repeat k-mer misclassification; pass '-Kpr yes' to rescue automatically).")
+            )
+        if n_resc > 0:
+            alerts["decontam"].append(
+                ("note", f"Step 6 nuclear evidence guard (-Kpr yes) rescued {n_resc} contig(s) carrying telomeres or reference synteny from Kraken2 exclusion.")
+            )
+
+    h_rc, r_rc = read_tsv_rows(os.path.join(tables_dir, "10_read_concordance_and_kmer_qc.tsv"))
+    if h_rc and r_rc and "Status" in h_rc:
+        st_idx = h_rc.index("Status")
+        for r in r_rc:
+            if st_idx < len(r) and r[st_idx].strip().upper() == "WARNING":
+                alerts["final_qc"].append(("warning", f"Read concordance / divergence alert — {r[0]}: {r[1]} ({r[3] if len(r) > 3 else ''})"))
 
     h_bus, r_bus = read_tsv_rows(os.path.join(tables_dir, "09_busco_comparison.tsv"))
     if h_bus and len(r_bus) >= 2:
@@ -245,9 +295,13 @@ def build_sections(outdir, name):
     sections = []
 
     # 1. Executive Summary
+    exec_ai = (
+        render_ai_box_html(os.path.join(ai_dir, "diagnostics.ai_insight.md"))
+        + render_ai_box_html(os.path.join(ai_dir, "final_qc.ai_insight.md"))
+    )
     sections.append({
         "id": "assembly-progression",
-        "index_term": "Assembly progression",
+        "index_term": "Assembly progression; Diagnostic audit",
         "title": f"1. Executive Summary & Step-by-Step Assembly Progression ({name})",
         "intro": "Contig count, total base pairs, N50, L50, GC%, and gap tracts tracked across every active ILRA stage.",
         "alerts": alerts["exec"],
@@ -255,20 +309,21 @@ def build_sections(outdir, name):
         "drawers": [],
         "links": links_by_cat({"Executive", "MultiQC"}),
         "images": [],
-        "ai_html": render_ai_box_html(os.path.join(ai_dir, "final_qc.ai_insight.md")),
+        "ai_html": exec_ai,
     })
 
     # 2. Input Read QC
     lr_png = "QC_and_others/plots/long_reads_qc_distributions.png"
     sections.append({
         "id": "input-read-qc",
-        "index_term": "Read QC",
-        "title": "2. Input Sequencing Read QC (Short & Long Reads — QC-Only)",
-        "intro": "Standalone read-level quality and coverage depth diagnostics (ILRA never trims or alters input reads).",
+        "index_term": "Read QC; Host depletion",
+        "title": "2. Input Sequencing Read QC & Host Depletion (Step 0)",
+        "intro": "Standalone read-level quality and coverage depth diagnostics, plus optional pre-polishing host-read removal (-Hr).",
         "alerts": [],
         "tables": [
             table_entry("Paired-end Illumina short reads", "01_illumina_reads_qc.tsv"),
             table_entry("Long reads (corrected / raw)", "02_long_reads_qc.tsv"),
+            table_entry("Host-read depletion summary", "02b_host_depletion.tsv"),
         ],
         "drawers": [],
         "links": links_by_cat({"Reads_QC"}),
@@ -298,11 +353,14 @@ def build_sections(outdir, name):
         "id": "polishing-and-circularization",
         "index_term": "Polishing; iCORN2; Pilon; Circlator",
         "title": "4. Iterative Short-Read Polishing & Circularization (Steps 4–5)",
-        "intro": "Per-iteration SNPs, insertions, and deletions corrected by iCORN2 (native .fastq.gz SNP-o-matic) or Pilon, plus organelle circularization.",
+        "intro": "Per-iteration SNPs, insertions, and deletions corrected by iCORN2, Pilon, or Polypolish, pre-polishing divergence guard, and circularization / origin rotation.",
         "alerts": [],
-        "tables": [table_entry("Iterative polishing corrections", "05_polishing_iterations.tsv")],
+        "tables": [
+            table_entry("Iterative polishing corrections", "05_polishing_iterations.tsv"),
+            table_entry("Pre-polishing read-vs-assembly divergence guard", "05b_polishing_guard.tsv"),
+        ],
         "drawers": [],
-        "links": [],
+        "links": links_by_cat({"Step5"}),
         "images": [],
         "ai_html": render_ai_box_html(os.path.join(ai_dir, "polishing.ai_insight.md")),
     })
@@ -324,17 +382,20 @@ def build_sections(outdir, name):
         "ai_html": render_ai_box_html(os.path.join(ai_dir, "decontamination.ai_insight.md")),
     })
 
-    # 6. BUSCO, QUAST, Telomeres & Synteny
+    # 6. BUSCO, QUAST, Read Concordance, k-mer QV, ORF Integrity, Telomeres & Synteny
     sections.append({
         "id": "final-qc-and-synteny",
-        "index_term": "BUSCO; QUAST; Telomeres; Synteny",
-        "title": "6. Assembly Completeness (BUSCO, QUAST), Telomeres & Synteny (Step 7)",
-        "intro": "Side-by-side pre-ILRA vs. post-ILRA QUAST and BUSCO evaluations, telomere-to-telomere (T2T) motif audit, and synteny visualizations.",
+        "index_term": "BUSCO; QUAST; Merqury QV; Read concordance; Telomeres; Synteny",
+        "title": "6. Assembly Completeness (BUSCO, QUAST), Read Concordance, k-mer QV & Telomeres (Step 7)",
+        "intro": "Pre- vs. post-ILRA QUAST, BUSCO, and reference-proteome/Prodigal ORF evaluations, reference-free meryl k=21 Merqury consensus QV and genome-size estimation, short/long-read structural concordance, and per-sequence stoichiometry/telomere audit.",
         "alerts": alerts["final_qc"],
         "tables": [
+            table_entry("Read concordance, clonality & meryl k=21 Merqury QV", "10_read_concordance_and_kmer_qc.tsv"),
+            table_entry("Proteome / ORF & frameshift integrity (pre- vs. post-ILRA)", "11_proteome_orf_integrity.tsv"),
             table_entry("BUSCO completeness comparison (pre- vs. post-ILRA)", "09_busco_comparison.tsv"),
             table_entry("QUAST assembly evaluation (pre- vs. Post-ILRA)", "08_quast_comparison.tsv"),
-            table_entry("Per-sequence telomere & circularization audit", "06_telomeres_and_organelles.tsv", preview_limit=25),
+            table_entry("Per-sequence telomere, stoichiometry, self-overlap & circularization audit", "06_telomeres_and_organelles.tsv", preview_limit=25),
+            table_entry("Disputed consensus, mixed-clonality & clip-hotspot loci", "10b_disputed_loci.tsv", preview_limit=20),
         ],
         "drawers": [],
         "links": links_by_cat({"QUAST", "BUSCO", "Synteny", "Tapestry"}),
@@ -398,7 +459,7 @@ def build_sections(outdir, name):
 
 
 def write_rst(sections, outdir, name, rst_path):
-    title = f"ILRA v2.0 Final Report — {name}"
+    title = f"ILRA v2.1 Final Report — {name}"
     bar = "=" * len(title)
     out = [title, bar, "", ".. contents:: Report Sections", "   :depth: 2", "   :local:", ""]
     for sec in sections:
@@ -490,7 +551,7 @@ def write_standalone_html(sections, outdir, name, html_path, css_text, js_text):
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' data:; object-src 'none'; base-uri 'none';"/>
-<title>{esc(f"ILRA v2.0 Final Report — {name}")}</title>
+<title>{esc(f"ILRA v2.1 Final Report — {name}")}</title>
 <style>
 body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 0; background: #f5f7fa; color: #1f2937; line-height: 1.5; }}
 header.ilra-banner {{ background: #1c3d5a; color: #ffffff; padding: 18px 32px; }}
@@ -510,7 +571,7 @@ h2 {{ font-size: 18px; color: #1c3d5a; margin: 6px 0 8px; }}
 </style>
 </head>
 <body>
-<header class="ilra-banner"><h1>{esc(f"ILRA v2.0 Final Report — {name}")}</h1></header>
+<header class="ilra-banner"><h1>{esc(f"ILRA v2.1 Final Report — {name}")}</h1></header>
 <div class="body">
 <nav class="ilra-toc"><strong>Report Sections</strong><ul>{nav_items}</ul></nav>
 {"".join(sec_blocks)}

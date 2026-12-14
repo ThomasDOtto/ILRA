@@ -24,7 +24,7 @@ plot_dist <- function(df, pdf_lin, pdf_log) {
   Q3 <- quantile(df$Value, 0.75)
   df$Value_Kbp <- df$Value / 1000.0
   if (requireNamespace("ggplot2", quietly = TRUE)) {
-    suppressPackageStartupMessages(library(ggplot2))
+    suppressWarnings(suppressPackageStartupMessages(library(ggplot2)))
     p <- ggplot(df, aes(x = "", y = Value_Kbp)) +
       geom_violin(fill = "lightblue") +
       geom_boxplot(width = 0.1, fill = "white", color = "black") +

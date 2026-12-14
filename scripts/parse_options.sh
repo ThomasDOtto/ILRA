@@ -5,7 +5,7 @@ export ILRA_ROOT CURRENT_DIR_SCRIPTS
 export PYTHONNOUSERSITE=1
 export PATH="$ILRA_ROOT:$ILRA_ROOT/bin:$CURRENT_DIR_SCRIPTS:$ILRA_ROOT/external_software:$ILRA_ROOT/external_software/ABACAS2:$ILRA_ROOT/external_software/iCORN2:$PATH"
 export PERL5LIB="$ILRA_ROOT/external_software/ABACAS2:$ILRA_ROOT/external_software/iCORN2:${PERL5LIB:-}"
-ILRA_VERSION=$(cat "$ILRA_ROOT/VERSION" 2>/dev/null || echo "2.0.0")
+ILRA_VERSION=$(cat "$ILRA_ROOT/VERSION" 2>/dev/null || echo "2.1.0")
 export ILRA_VERSION
 
 ##### Parse CLI arguments (exact flag matching; CLI overrides YAML)
@@ -40,6 +40,9 @@ Usage: ILRA.sh [-options config.yaml] [options]
                                         Long-read platform: 'pb' (PacBio, default) or 'ont' (Oxford Nanopore)
   -r   | -reference <path>              Reference genome FASTA (optional; skips Step 3 ABACAS2 if omitted)
   -g   | -gff_file <path>               Reference annotation GFF/BED for Step 7 QUAST (optional)
+  -faa | -ref_proteome <path>           Optional reference protein FASTA (.faa[.gz]) for Step 7 miniprot ORF/frameshift audit
+  -Hr  | -host_reference <path>         Optional host genome FASTA (.fa[.gz]) to deplete host reads after Step 0 Read QC
+  -Haf | -host_min_aligned_frac <float> Minimum read length fraction aligned to -Hr to remove as host DNA (default: 0.25)
   -T   | -taxon_id <id>                 NCBI Taxon ID or scientific name (default: '5820', Plasmodium)
   -m   | -mode <light|taxon|blast|both> Step 6 decontamination mode ('light' default)
   -D   | -databases <dir>               Folder containing Kraken2 and NCBI FCS BLAST databases
@@ -50,7 +53,10 @@ Usage: ILRA.sh [-options config.yaml] [options]
   -qr  | -qc_reads <yes|no>             Run standalone read-QC-only stats on Illumina & long reads ('yes' default)
   -f   | -filter_contig_size <bp>       Minimum contig length retained in Step 1 (default: 5000)
 
-  #### Step 2a & 2b — Self-MegaBLAST (BLAST+) Containment & Overlap Merging:
+  #### Step 2a & 2b — Self-Alignment Containment & Overlap Merging:
+  -S2e | -step2a_engine <auto|blast|minimap2>
+                                        Step 2a engine: 'auto' (BLAST+ < -S2t Mbp, minimap2 -x asm5 >= -S2t Mbp), 'blast', or 'minimap2'
+  -S2t | -step2a_auto_mb <int>          Assembly size threshold (Mbp) where -S2e auto switches to minimap2 (default: 100; 0 = always blast)
   -MbW | -megablast_word_size <int>     BLAST+ megablast word size -word_size (default: 40)
   -Mbe | -megablast_evalue <val>        BLAST+ megablast E-value threshold -evalue (default: 1e-80)
   -MbF | -megablast_dust <yes|no>       BLAST+ megablast DUST low-complexity filter ('no' default)
@@ -85,8 +91,12 @@ Usage: ILRA.sh [-options config.yaml] [options]
   -Asc | -abacas_split_contigs <0|1>    Split chimeric contigs in ABACAS2 (default: 0)
   -Ags | -abacas_gap_size <bp>          Number of N's inserted at scaffold joins in TilingGraph.pm (default: 100)
 
-  #### Step 4 — Iterative Short-Read Polishing (iCORN2 / Pilon):
-  -p   | -pilon <yes|no>                Use Pilon instead of iCORN2 ('no' default -> uses iCORN2)
+  #### Step 4 — Iterative Short-Read Polishing (iCORN2 / Pilon / Polypolish):
+  -p   | -pilon <yes|no>                Use Pilon instead of iCORN2 ('no' default -> uses iCORN2; or set -Pe)
+  -Pe  | -polisher_engine <icorn2|pilon|polypolish>
+                                        Polisher engine override: 'icorn2' (default), 'pilon', or 'polypolish' (repeat-aware all-alignments)
+  -S4g | -polishing_guard <warn|abort|off>
+                                        Pre-Step-4 read-vs-assembly divergence/sample-swap guard ('warn' default)
   -Pc  | -polisher_caller <gatk|bcftools>
                                         iCORN2 haploid variant caller: 'gatk' (default) or 'bcftools' (fast C/htslib --ploidy 1)
   -S4a | -step4_aligner <bowtie2|bwa-mem3>
@@ -107,8 +117,12 @@ Usage: ILRA.sh [-options config.yaml] [options]
   -Bta | -bowtie2_extra_args <str>      Bowtie2 extra alignment flags (default: '--very-sensitive -N 1 -L 31 --rdg 5,2')
   -Pfx | -pilon_fix <str>               Pilon --fix target list (default: 'all')
 
-  #### Step 5 — Organelle Circularization:
+  #### Step 5 — Organelle / Replicon Circularization & Origin Rotation:
   -s   | -seq_circularize <regex>       Contig name regex to circularize (default: 'MT|M76611|API')
+  -S5t | -step5_trim_overlaps <yes|all|no>
+                                        Trim terminal self-overlaps (500 bp-200 kb) & tandem concatemers ('yes' default = target fallback; 'all' = all contigs)
+  -S5o | -step5_rotate_origin <no|reference|dnaa|auto>
+                                        Rotate circularized contigs to canonical start ('no' default)
   -S5b | -step5_bait_organelles <yes|no>
                                         Pre-bait organelle candidate long reads via Winnowmap -W -x before competitive Winnowmap ('yes' default)
   -S5d | -step5_max_depth <int>         Max organelle read coverage (x) passed to Circlator, keeping longest reads (250 default; 0 = uncapped)
@@ -125,6 +139,8 @@ Usage: ILRA.sh [-options config.yaml] [options]
   -Kcf | -kraken2_confidence <float>    Kraken2 --confidence threshold (default: 0.0)
   -Kku | -kraken2_keep_unclassified <yes|no>
                                         Retain Kraken2 unclassified contigs ('no' default)
+  -Kpr | -kraken2_protect_evidence <warn|yes|no>
+                                        Multi-evidence nuclear guard for Kraken2 exclusions ('warn' default; 'yes' rescues telomere/ref contigs)
 
   #### Step 7 — Assembly QC, Synteny, Storage Tidying & Final Report:
   -q   | -quality_assessment <yes|no>   Run Step 7 evaluation, MultiQC, QC PDF, IGV session, and Sphinx final_report.html ('yes' default)
@@ -145,6 +161,9 @@ Usage: ILRA.sh [-options config.yaml] [options]
   -S7b | -step7_reuse_bams <yes|no>     Pre-align shared bwa-mem3 + minimap2 BAMs for QUAST (--bam/--ref-bam) with zero .sam ('yes' default)
   -S7d | -step7_max_depth <int>         Evaluation-only read depth cap (x) for Step 7 QUAST alignments (50 default, like Tapestry; 0 = uncapped)
   -S7p | -step7_parallel <yes|no>       Run independent Step 7 QC branches (QUAST+Tapestry || BUSCO+BlobTools || Synteny) concurrently ('yes' default)
+  -S7c | -step7_read_concordance <yes|no>
+                                        Audit short/long-read concordance (sr_errors, mixed het sites, lr_SV, spanned/unspanned breaks) ('yes' default)
+  -S7k | -step7_kmer_qv <yes|no>        Compute reference-free meryl k=21 Merqury QV, completeness %, and k-mer genome size ('yes' default)
   -cG  | -compression_level <1..9>      Compression level (1=fastest .. 9=smallest) for BAMs and gzipped FASTQ/FASTA ('6' default)
 
   #### Performance & Resources:
@@ -179,6 +198,9 @@ EOF
 		-L | -long_reads_technology) long_reads_technology=${arguments[index]} ;;
 		-r | -reference) reference=${arguments[index]} ;;
 		-g | -gff_file) gff_file=${arguments[index]} ;;
+		-faa | -ref_proteome) ref_proteome=${arguments[index]} ;;
+		-Hr | -host_reference) host_reference=${arguments[index]} ;;
+		-Haf | -host_min_aligned_frac) host_min_aligned_frac=${arguments[index]} ;;
 		-T | -taxon_id) taxon_id=${arguments[index]} ;;
 		-m | -mode) mode=${arguments[index]} ;;
 		-D | -databases) databases=${arguments[index]} ;;
@@ -186,6 +208,8 @@ EOF
 		-Es | -end_step) end_step=${arguments[index]} ;;
 		-qr | -qc_reads) qc_reads=${arguments[index]} ;;
 		-f | -filter_contig_size) filter_contig_size=${arguments[index]} ;;
+		-S2e | -step2a_engine) step2a_engine=${arguments[index]} ;;
+		-S2t | -step2a_auto_mb) step2a_auto_mb=${arguments[index]} ;;
 		-MbW | -megablast_word_size) megablast_word_size=${arguments[index]} ;;
 		-Mbe | -megablast_evalue) megablast_evalue=${arguments[index]} ;;
 		-MbF | -megablast_dust) megablast_dust=${arguments[index]} ;;
@@ -213,6 +237,8 @@ EOF
 		-Asc | -abacas_split_contigs) abacas_split_contigs=${arguments[index]} ;;
 		-Ags | -abacas_gap_size) abacas_gap_size=${arguments[index]} ;;
 		-p | -pilon) pilon=${arguments[index]} ;;
+		-Pe | -polisher_engine) polisher_engine=${arguments[index]} ;;
+		-S4g | -polishing_guard) polishing_guard=${arguments[index]} ;;
 		-Pc | -polisher_caller) polisher_caller=${arguments[index]} ;;
 		-S4a | -step4_aligner) step4_aligner=${arguments[index]} ;;
 		-S4r | -step4_reorder) step4_reorder=${arguments[index]} ;;
@@ -229,6 +255,8 @@ EOF
 		-Bta | -bowtie2_extra_args) bowtie2_extra_args=${arguments[index]} ;;
 		-Pfx | -pilon_fix) pilon_fix=${arguments[index]} ;;
 		-s | -seq_circularize) seq_circularize=${arguments[index]} ;;
+		-S5t | -step5_trim_overlaps) step5_trim_overlaps=${arguments[index]} ;;
+		-S5o | -step5_rotate_origin) step5_rotate_origin=${arguments[index]} ;;
 		-S5b | -step5_bait_organelles) step5_bait_organelles=${arguments[index]} ;;
 		-S5d | -step5_max_depth) step5_max_depth=${arguments[index]} ;;
 		-Wmk | -winnowmap_kmer) winnowmap_kmer=${arguments[index]} ;;
@@ -241,6 +269,7 @@ EOF
 		-Kkd | -kraken2_keep_daemon) kraken2_keep_daemon=${arguments[index]} ;;
 		-Kcf | -kraken2_confidence) kraken2_confidence=${arguments[index]} ;;
 		-Kku | -kraken2_keep_unclassified) kraken2_keep_unclassified=${arguments[index]} ;;
+		-Kpr | -kraken2_protect_evidence) kraken2_protect_evidence=${arguments[index]} ;;
 		-q | -quality_assessment) quality_assessment=${arguments[index]} ;;
 		-Q | -busco_db) busco_db=${arguments[index]} ;;
 		-Bp | -busco_predictor) busco_predictor=${arguments[index]} ;;
@@ -256,6 +285,8 @@ EOF
 		-S7b | -step7_reuse_bams) step7_reuse_bams=${arguments[index]} ;;
 		-S7d | -step7_max_depth) step7_max_depth=${arguments[index]} ;;
 		-S7p | -step7_parallel) step7_parallel=${arguments[index]} ;;
+		-S7c | -step7_read_concordance) step7_read_concordance=${arguments[index]} ;;
+		-S7k | -step7_kmer_qv) step7_kmer_qv=${arguments[index]} ;;
 		-cG | -compression_level) compression_level=${arguments[index]} ;;
 		-t | -threads) threads=${arguments[index]} ;;
 		-b | -block_size) block_size=${arguments[index]} ;;
@@ -346,7 +377,12 @@ fi
 : "${end_step:=none}"
 : "${qc_reads:=yes}"
 : "${filter_contig_size:=5000}"
+: "${host_reference:=}"
+: "${host_min_aligned_frac:=0.25}"
+: "${ref_proteome:=}"
 
+: "${step2a_engine:=auto}"
+: "${step2a_auto_mb:=100}"
 : "${megablast_word_size:=40}"
 : "${megablast_evalue:=1e-80}"
 : "${megablast_dust:=no}"
@@ -385,6 +421,8 @@ fi
 : "${abacas_gap_size:=100}"
 
 : "${pilon:=no}"
+: "${polisher_engine:=}"
+: "${polishing_guard:=warn}"
 : "${polisher_caller:=gatk}"
 : "${step4_aligner:=bowtie2}"
 : "${step4_reorder:=no}"
@@ -402,6 +440,8 @@ fi
 : "${pilon_fix:=all}"
 
 : "${seq_circularize:=MT|M76611|API}"
+: "${step5_trim_overlaps:=yes}"
+: "${step5_rotate_origin:=no}"
 : "${step5_bait_organelles:=yes}"
 : "${step5_max_depth:=250}"
 : "${winnowmap_kmer:=15}"
@@ -415,6 +455,7 @@ fi
 : "${kraken2_keep_daemon:=no}"
 : "${kraken2_confidence:=0.0}"
 : "${kraken2_keep_unclassified:=no}"
+: "${kraken2_protect_evidence:=warn}"
 
 : "${quality_assessment:=yes}"
 : "${busco_db:=}"
@@ -431,6 +472,8 @@ fi
 : "${step7_reuse_bams:=yes}"
 : "${step7_max_depth:=50}"
 : "${step7_parallel:=yes}"
+: "${step7_read_concordance:=yes}"
+: "${step7_kmer_qv:=yes}"
 
 : "${llm_endpoint:=}"
 : "${llm_model:=}"
@@ -471,16 +514,51 @@ for _yn_key in dry_run non_interactive correction_illumina_reads qc_reads megabl
 	filter_using_illumina merging_two_sided pilon step4_reorder icorn2_whole_snpomatic icorn2_zero_var_skip step5_bait_organelles \
 	kraken2_use_daemon kraken2_keep_daemon kraken2_keep_unclassified \
 	quality_assessment structural_variants convert_tables_excel tidy_tmp_files tidy_report_files \
-	step7_reuse_bams step7_parallel low_memory low_space ai_qc_pdf; do
+	step7_reuse_bams step7_parallel step7_read_concordance step7_kmer_qv low_memory low_space ai_qc_pdf; do
 	_require_yn "$_yn_key"
 done
+
+if [ -z "$polisher_engine" ]; then
+	if [ "$pilon" == "yes" ]; then
+		polisher_engine="pilon"
+	else
+		polisher_engine="icorn2"
+	fi
+elif [ "$polisher_engine" == "pilon" ]; then
+	pilon="yes"
+fi
+
+case "$polisher_engine" in
+	icorn2|pilon|polypolish) : ;;
+	*) echo "Error: 'polisher_engine' (-Pe) must be 'icorn2', 'pilon', or 'polypolish' (got '$polisher_engine')."; exit 1 ;;
+esac
+case "$polishing_guard" in
+	warn|abort|off) : ;;
+	*) echo "Error: 'polishing_guard' (-S4g) must be 'warn', 'abort', or 'off' (got '$polishing_guard')."; exit 1 ;;
+esac
+case "$step2a_engine" in
+	auto|blast|minimap2) : ;;
+	*) echo "Error: 'step2a_engine' (-S2e) must be 'auto', 'blast', or 'minimap2' (got '$step2a_engine')."; exit 1 ;;
+esac
+case "$step5_trim_overlaps" in
+	yes|all|no) : ;;
+	*) echo "Error: 'step5_trim_overlaps' (-S5t) must be 'yes', 'all', or 'no' (got '$step5_trim_overlaps')."; exit 1 ;;
+esac
+case "$step5_rotate_origin" in
+	no|reference|dnaa|auto) : ;;
+	*) echo "Error: 'step5_rotate_origin' (-S5o) must be 'no', 'reference', 'dnaa', or 'auto' (got '$step5_rotate_origin')."; exit 1 ;;
+esac
+case "$kraken2_protect_evidence" in
+	warn|yes|no) : ;;
+	*) echo "Error: 'kraken2_protect_evidence' (-Kpr) must be 'warn', 'yes', or 'no' (got '$kraken2_protect_evidence')."; exit 1 ;;
+esac
 
 case "$icorn2_skip_converged" in
 	whole|yes|chunk|no) : ;;
 	*) echo "Error: 'icorn2_skip_converged' (-Icf) must be 'whole', 'yes', 'chunk', or 'no' (got '$icorn2_skip_converged')."; exit 1 ;;
 esac
 
-for _int_key in filter_contig_size megablast_word_size blast_batch_size overlap_length \
+for _int_key in filter_contig_size step2a_auto_mb megablast_word_size blast_batch_size overlap_length \
 	contained_end_deviation overlap_end_deviation range_insert_size \
 	abacas2_split abacas2_blast abacas_check_overlap abacas_max_contig_end abacas_min_length \
 	abacas_min_identity abacas_word_size abacas_split_contigs abacas_gap_size \
@@ -515,7 +593,7 @@ case "$step2b_aligner" in
 	*) echo "Error: -Sa/-step2b_aligner must be 'bwa-mem3', 'bwa-mem2', 'bwa', 'bowtie2', or 'auto' (got '$step2b_aligner')."; exit 1 ;;
 esac
 
-for _flt_key in megablast_evalue overlap_identity overlap_fraction notcovered_ratio_threshold \
+for _flt_key in host_min_aligned_frac megablast_evalue overlap_identity overlap_fraction notcovered_ratio_threshold \
 	merging_coverage_threshold merging_coverage_deviation winnowmap_distinct kraken2_confidence; do
 	_require_float "$_flt_key"
 done
@@ -646,6 +724,8 @@ fi
 
 [ -n "$reference" ] && reference=$(_abs_path "$reference")
 [ -n "$gff_file" ]  && gff_file=$(_abs_path "$gff_file")
+[ -n "$ref_proteome" ] && ref_proteome=$(_abs_path "$ref_proteome")
+[ -n "$host_reference" ] && host_reference=$(_abs_path "$host_reference")
 [ -n "$databases" ] && databases=$(_abs_path "$databases")
 
 if [ -z "$name" ]; then
@@ -666,6 +746,15 @@ fi
 
 ##### Configure Optional LLM Environment Variables
 if [ -n "$llm_endpoint" ]; then
+	# Auto-normalize bare base URLs (e.g. http://host:port, http://host:port/, http://host:port/v1) to .../v1/chat/completions
+	_lep_trim="${llm_endpoint%/}"
+	if [[ "$_lep_trim" =~ ^https?://[^/]+$ ]]; then
+		llm_endpoint="${_lep_trim}/v1/chat/completions"
+	elif [[ "$_lep_trim" =~ ^https?://[^/]+(/api)?/v1$ ]]; then
+		llm_endpoint="${_lep_trim}/chat/completions"
+	else
+		llm_endpoint="$_lep_trim"
+	fi
 	# TODO(security): Local/HPC inference servers (Ollama, vLLM, llama.cpp) commonly listen on plaintext HTTP over localhost or cluster-internal networks; warn when non-HTTPS non-loopback URLs are used.
 	if [[ "$llm_endpoint" == http://* ]] && [[ ! "$llm_endpoint" =~ ^http://(localhost|127\.0\.0\.1)(:|/) ]]; then
 		echo "WARNING: llm_endpoint uses plaintext HTTP over a non-loopback address; prefer HTTPS or an SSH tunnel when sending an API key."
@@ -746,4 +835,4 @@ export BOWTIE2_EXTRA_ARGS="$bowtie2_extra_args"
 export PILON_FIX="$pilon_fix"
 export illumina_reads_is_acc corrected_reads_is_acc raw_long_reads_is_acc
 export name telomere_seq_1 telomere_seq_2 debug quality_step compression_level step2b_aligner blast_batch_size
-export polisher_caller step4_aligner step4_reorder parts_icorn2_split icorn2_whole_snpomatic icorn2_zero_var_skip icorn2_skip_converged icorn2_early_stop step5_bait_organelles step5_max_depth step7_reuse_bams step7_max_depth step7_parallel max_depth_illumina max_depth_long
+export polisher_engine polishing_guard polisher_caller step4_aligner step4_reorder parts_icorn2_split icorn2_whole_snpomatic icorn2_zero_var_skip icorn2_skip_converged icorn2_early_stop step2a_engine step2a_auto_mb step5_trim_overlaps step5_rotate_origin step5_bait_organelles step5_max_depth kraken2_protect_evidence step7_reuse_bams step7_max_depth step7_parallel step7_read_concordance step7_kmer_qv max_depth_illumina max_depth_long host_reference host_min_aligned_frac ref_proteome

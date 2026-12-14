@@ -39,7 +39,7 @@ fields = ["file_basename"] + [c for c in rows[0].keys() if c != "file"] + ["dept
 if ref_bp > 0:
     fields.append("depth_vs_reference_x")
 with open(out_tsv, "w", encoding="utf-8", newline="") as out:
-    w = csv.DictWriter(out, fieldnames=fields, delimiter="\t")
+    w = csv.DictWriter(out, fieldnames=fields, delimiter="\t", lineterminator="\n")
     w.writeheader()
     tot_bp = 0
     tot_seqs = 0
@@ -80,14 +80,14 @@ if [ -n "$illumina_prefix" ] && [ -f "${illumina_prefix}_1.fastq.gz" ] && [ -f "
 	[ "$sq_ill_thr" -gt 8 ] && sq_ill_thr=8
 	if command -v seqkit >/dev/null 2>&1; then
 		(
-			seqkit stats -a -T -j "$sq_ill_thr" "${illumina_prefix}_1.fastq.gz" "${illumina_prefix}_2.fastq.gz" > "$out_dir/0.Read_QC/illumina_seqkit_raw.tsv"
+			seqkit stats -a -T -t dna -j "$sq_ill_thr" "${illumina_prefix}_1.fastq.gz" "${illumina_prefix}_2.fastq.gz" > "$out_dir/0.Read_QC/illumina_seqkit_raw.tsv" 2> "$out_dir/0.Read_QC/illumina_seqkit_log_out.txt"
 			_augment_seqkit_tsv "$out_dir/0.Read_QC/illumina_seqkit_raw.tsv" "$out_dir/QC_and_others/tables/01_illumina_reads_qc.tsv"
 		) &
 		_s0_pids+=("$!")
 	fi
 	if command -v fastqc >/dev/null 2>&1; then
 		(
-			fastqc --outdir "$out_dir/0.Read_QC" -q -t 2 "${illumina_prefix}_1.fastq.gz" "${illumina_prefix}_2.fastq.gz" || true
+			fastqc --outdir "$out_dir/0.Read_QC" -q -t 2 "${illumina_prefix}_1.fastq.gz" "${illumina_prefix}_2.fastq.gz" &> "$out_dir/0.Read_QC/fastqc_log_out.txt" || true
 		) &
 		_s0_pids+=("$!")
 	fi
@@ -115,7 +115,7 @@ if [ "${#lr_files[@]}" -gt 0 ] && command -v seqkit >/dev/null 2>&1; then
 	sq_lr_thr=$(( cores > 4 ? cores / 3 : 2 ))
 	[ "$sq_lr_thr" -gt 8 ] && sq_lr_thr=8
 	(
-		seqkit stats -a -T -j "$sq_lr_thr" "${lr_files[@]}" > "$out_dir/0.Read_QC/long_reads_seqkit_raw.tsv" &
+		seqkit stats -a -T -t dna -j "$sq_lr_thr" "${lr_files[@]}" > "$out_dir/0.Read_QC/long_reads_seqkit_raw.tsv" 2> "$out_dir/0.Read_QC/long_reads_seqkit_log_out.txt" &
 		_lr_st_pid=$!
 
 		# Sample up to 200k long reads for fast length & GC distribution plots concurrently with seqkit stats
@@ -129,7 +129,7 @@ if [ "${#lr_files[@]}" -gt 0 ] && command -v seqkit >/dev/null 2>&1; then
 		_augment_seqkit_tsv "$out_dir/0.Read_QC/long_reads_seqkit_raw.tsv" "$out_dir/QC_and_others/tables/02_long_reads_qc.tsv"
 
 		if [ -s "$out_dir/0.Read_QC/long_reads_len_gc_q.tsv" ] && command -v Rscript >/dev/null 2>&1; then
-			Rscript - "$out_dir/0.Read_QC/long_reads_len_gc_q.tsv" "$out_dir/QC_and_others/plots/long_reads_qc_distributions" "$(basename "$primary_lr")" <<'RSCRIPT' || true
+			Rscript - "$out_dir/0.Read_QC/long_reads_len_gc_q.tsv" "$out_dir/QC_and_others/plots/long_reads_qc_distributions" "$(basename "$primary_lr")" &> "$out_dir/0.Read_QC/long_reads_plot_log_out.txt" <<'RSCRIPT' || true
 args <- commandArgs(trailingOnly = TRUE)
 df <- tryCatch(read.delim(args[1], header = FALSE, stringsAsFactors = FALSE), error = function(e) NULL)
 if (is.null(df) || nrow(df) == 0) quit(status = 0)
@@ -144,7 +144,7 @@ n50 <- lens_sorted[which(csum >= sum(as.numeric(lens_sorted)) * 0.5)[1]]
 med_len <- median(df$length)
 
 if (requireNamespace("ggplot2", quietly = TRUE)) {
-  library(ggplot2)
+  suppressWarnings(suppressPackageStartupMessages(library(ggplot2)))
   p1 <- ggplot(df, aes(x = length)) +
     geom_histogram(bins = 60, fill = "#3b7ddd", color = "white", alpha = 0.9) +
     geom_vline(xintercept = med_len, linetype = "dashed", color = "#d9534f", linewidth = 0.8) +
